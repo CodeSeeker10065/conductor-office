@@ -83,6 +83,31 @@ for k, v in vals.items():
 open(sys.argv[3], 'w').write(s)
 PYRENDER
 done
+
+# Skills and agents the workers run (skills/, agents/): installed into ~/.claude with the same placeholders
+# filled in. One you already have (same name) is never overwritten; `CONDUCTOR_SKILLS=overwrite` replaces it.
+/usr/bin/python3 - config/workspace.json "${CONDUCTOR_SKILLS:-keep}" <<'PYSKILLS'
+import json, sys, pathlib
+ws = json.load(open(sys.argv[1])); overwrite = sys.argv[2] == 'overwrite'
+vals = {'JIRA_SITE': ws.get('jiraSite', ''), 'JIRA_CLOUD_ID': ws.get('jiraCloudId', ''),
+        'GITHUB_OWNER': ws.get('githubOwner', '')}
+claude = pathlib.Path.home() / '.claude'
+def render(src, dst):
+    s = src.read_text()
+    for k, v in vals.items(): s = s.replace('{{' + k + '}}', v)
+    dst.parent.mkdir(parents=True, exist_ok=True); dst.write_text(s)
+for d in sorted(pathlib.Path('skills').iterdir()):
+    if not d.is_dir(): continue
+    target = claude / 'skills' / d.name
+    if target.exists() and not overwrite: print(f"  skill {d.name}: kept yours"); continue
+    for f in d.rglob('*'):
+        if f.is_file(): render(f, target / f.relative_to(d))
+    print(f"  skill {d.name}: installed")
+for f in sorted(pathlib.Path('agents').glob('*.md')):
+    target = claude / 'agents' / f.name
+    if target.exists() and not overwrite: print(f"  agent {f.stem}: kept yours"); continue
+    render(f, target); print(f"  agent {f.stem}: installed")
+PYSKILLS
 COND="$HOME/.local/bin/cond"
 
 # Save Jira credentials for the app when this shell has them.

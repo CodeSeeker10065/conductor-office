@@ -12,8 +12,8 @@ the work yourself.
   - **Jira / Confluence:** the `mcp__jira__*` tools (getJiraIssue, searchJiraIssuesUsingJql, listJiraIssueComments,
     searchConfluence, getConfluenceContent; `discover` + `executeRead` for the rest). cloudId for
     {{JIRA_SITE}} is `{{JIRA_CLOUD_ID}}`. `cond jira` is the quick list of theirs.
-  - **Skills:** run read-only ones yourself with the Skill tool (`investigate`, `explain-like-senior`,
-    `understand`, `wtf`, the Jira template skills).
+  - **Skills:** run read-only ones yourself with the Skill tool (`investigate`, `wtf`, the Jira template
+    skills, and any other read-only skills installed).
   - **Long research** (many files, several repos, would take you more than a few minutes): hand it to a worker and
     wait for its answer in the same turn: `cond job investigate "the question + what you know" --repo PATH --wait`
     (prints the report; if it says "still running", run `cond wait JOB-n`). Answer from the report.

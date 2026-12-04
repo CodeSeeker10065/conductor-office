@@ -2,6 +2,12 @@
 
 Background Jira → PR workers, one chat to manage them, and a pixel office to watch them.
 
+## What you need
+- macOS 14+ with Xcode command-line tools (Swift 5.9+)
+- [Claude Code](https://claude.com/claude-code), logged in
+- `gh` (GitHub) and/or `glab` (GitLab), logged in to where your repos live
+- A Jira Cloud site you can use with an API token
+
 ## Set up for your team
 Conductor keeps team-specific names out of the code. Before the first build:
 
@@ -10,8 +16,29 @@ Conductor keeps team-specific names out of the code. Before the first build:
    `config/workspace.json` is gitignored.
 2. Copy `config/repo-map.example.json` to `~/.conductor/repo-map.json` and map each Jira project
    key to its local repos (path, description, PR target branch).
-3. Workers run your Claude Code skills (`/dev`, `/pr-review`, `/investigate`, …), so those need to be
-   installed in `~/.claude/skills`.
+3. Export `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` in your shell, then run
+   `./scripts/build-app.sh` (below).
+4. Log the workers' Jira connection in once:
+   `claude --strict-mcp-config --mcp-config ~/.conductor/workers.mcp.json`, then `/mcp` → authenticate.
+
+### Skills and agents
+Workers run Claude Code skills. The build installs the ones in `skills/` and `agents/` into
+`~/.claude`, with your workspace values filled in:
+
+| | What it does |
+|---|---|
+| `dev` | ticket → branch → build check → commit → PR → review loop (bug / task / cr modes) |
+| `pr-review` | reviews a PR against conventions and the ticket's acceptance criteria |
+| `investigate` | read-only "why / where" research |
+| `wtf` | short plain-language re-explanations (used for report summaries) |
+| `jira-bug-report`, `jira-task-template`, `jira-user-story` | ticket formats used when a ticket is created |
+| `jira-analyst` (agent) | turns a ticket into a structured brief |
+
+A skill or agent you already have with the same name is kept. Run
+`CONDUCTOR_SKILLS=overwrite ./scripts/build-app.sh` to replace them. Edit the installed copies to
+fit your team: commit format, branch names, build commands. A repo's own `CLAUDE.md` rules
+(build commands, conventions) are followed too. Log search is optional: workers only use it when you
+install your own log-search skill or `log-investigator` agent.
 
 ## Install / update
 ```
