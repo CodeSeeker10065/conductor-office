@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+.DS_Store
+
+# Your own workspace settings (copied from config/workspace.example.json)
+config/workspace.json

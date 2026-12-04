@@ -1,0 +1,9 @@
+{
+  "SHOP": [
+    { "path": "~/code/shop-app", "desc": "Flutter mobile app", "targetBranch": "develop" },
+    { "path": "~/code/shop-api", "desc": "Backend API", "targetBranch": "develop", "targetNote": "never main" }
+  ],
+  "ADMIN": [
+    { "path": "~/code/admin-web", "desc": "Admin dashboard" }
+  ]
+}
