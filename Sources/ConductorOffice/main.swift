@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         // Coming back from a Terminal chat (e.g. after it read an artifact): show those turns in the panel too.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
             self?.sendThreads(focus: true)
+            if let self, self.setupRecheckOnFocus { self.setupRecheckOnFocus = false; self.runSetupCheck() }
             if let self, Date().timeIntervalSince(self.lastPRRefresh) > 60 { self.refreshPRStates() }
         }
     }
@@ -94,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         push()
         sendToPage("conductorVinyl", vinyl)
+        runSetupCheck(auto: true)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.push()
@@ -293,6 +295,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         }
     }
 
+    // MARK: Setup (first-run checklist; the checks live in ConductorCore/Setup.swift)
+
+    private let setupQueue = DispatchQueue(label: "conductor.office.setup", attributes: .concurrent)
+    private var setupItems: [Setup.Item] = []
+    /// A login opened in Terminal: check again when the office comes back to the front.
+    private var setupRecheckOnFocus = false
+
+    private func sendSetup(_ items: [Setup.Item], auto: Bool = false, checking: Set<String> = []) {
+        setupItems = items
+        let cfg = JiraConfig.load()
+        let site = (Setup.workspace()["jiraSite"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? cfg.flatMap { URL(string: $0.site)?.host } ?? ""
+        let list: [[String: Any]] = Setup.order.compactMap { id in
+            if checking.contains(id) { return ["id": id, "title": id == "workersJira" ? "Workers' Jira login" : id, "ok": false, "checking": true, "detail": "Checking (starts Claude Code for a few seconds)…", "fix": ""] }
+            return items.first { $0.id == id }?.json
+        }
+        sendToPage("conductorSetup", ["items": list, "auto": auto, "jira": ["site": site, "email": cfg?.email ?? ""]])
+    }
+
+    /// Quick checks first, then the slow one (the workers' Jira login starts a headless Claude Code).
+    private func runSetupCheck(auto: Bool = false) {
+        setupQueue.async {
+            let fast = Setup.check(skip: ["workersJira"])
+            DispatchQueue.main.async { self.sendSetup(fast, auto: auto, checking: ["workersJira"]) }
+            let slow = Setup.checkOne("workersJira")
+            DispatchQueue.main.async {
+                var all = self.setupItems.filter { $0.id != "workersJira" }
+                all.append(slow)
+                self.sendSetup(all, auto: auto)
+            }
+        }
+    }
+
+    private func setupAction(_ act: String, _ body: [String: Any]) {
+        switch act {
+        case "setupCheck": runSetupCheck()
+        case "setupLogin":
+            // Only a command from our own last check runs, never one sent by the page.
+            guard let id = body["id"] as? String, let fix = setupItems.first(where: { $0.id == id })?.fix else { return }
+            let note = id == "workersJira"
+                ? "echo 'Conductor: type /mcp, choose jira, then Authenticate. When the browser says done, quit with Ctrl-C twice.'; "
+                : "echo 'Conductor: when this finishes, go back to the office; it checks again by itself.'; "
+            setupRecheckOnFocus = true
+            runInTerminal(note + fix)
+        case "setupJira":
+            let site = body["site"] as? String ?? "", email = body["email"] as? String ?? "", token = body["token"] as? String ?? ""
+            setupQueue.async {
+                do {
+                    let name = try Setup.connectJira(site: site, email: email, token: token)
+                    DispatchQueue.main.async {
+                        self.sendToPage("conductorSetupJira", ["ok": true, "name": name])
+                        self.refreshJira()
+                    }
+                } catch {
+                    DispatchQueue.main.async { self.sendToPage("conductorSetupJira", ["ok": false, "error": String(describing: error)]) }
+                }
+            }
+        case "setupScan":
+            setupQueue.async {
+                let (s, u) = Setup.scanRepos()
+                DispatchQueue.main.async { self.sendToPage("conductorSetupScan", ["suggestions": s, "unmatched": u]) }
+            }
+        case "setupPick":
+            let key = (body["key"] as? String ?? "").uppercased().filter { $0.isLetter || $0.isNumber }
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+            panel.message = key.isEmpty ? "Choose a repo folder" : "Choose the repo folder for \(key)"
+            panel.prompt = "Choose"
+            panel.beginSheetModal(for: window) { [weak self] resp in
+                guard let self, resp == .OK, let url = panel.url else { return }
+                self.setupQueue.async {
+                    let info = Setup.inspect(url.path)
+                    DispatchQueue.main.async {
+                        guard let info else { self.toastPage("\(url.lastPathComponent) isn't a git repo."); return }
+                        let project = key.isEmpty ? (info.keys.max { $0.value < $1.value }?.key ?? "") : key
+                        guard !project.isEmpty else {
+                            self.toastPage("No Jira tickets mentioned in \(url.lastPathComponent)'s branches or commits. Use “Choose its folder” next to a project instead.")
+                            return
+                        }
+                        self.sendToPage("conductorSetupPicked", ["project": project, "path": info.path, "desc": info.desc,
+                                                                 "targetBranch": info.targetBranch, "hits": info.keys[project] ?? 0])
+                    }
+                }
+            }
+        case "setupSaveRepos":
+            let entries = (body["entries"] as? [[String: Any]] ?? []).map { $0.compactMapValues { $0 as? String } }
+            setupQueue.async {
+                do {
+                    try Setup.saveRepos(entries)
+                    DispatchQueue.main.async { self.sendToPage("conductorSetupSaved", entries.count) }
+                } catch {
+                    DispatchQueue.main.async { self.toastPage("Couldn't save the repos: \(error)") }
+                }
+            }
+        default: break
+        }
+    }
+
     // MARK: Vinyl 33⅓ turntable
 
     private func watchVinyl() {
@@ -472,6 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "calendarSettings":
             if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") { NSWorkspace.shared.open(u) }
         case "vinyl": openVinyl()
+        case "setupCheck", "setupLogin", "setupJira", "setupScan", "setupPick", "setupSaveRepos": setupAction(act, body)
         case "url":
             if let s = body["url"] as? String, let u = URL(string: s), u.scheme == "https" { NSWorkspace.shared.open(u) }
         case "log":

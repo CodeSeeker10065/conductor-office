@@ -693,7 +693,7 @@ func usage() {
     Hub
       cond config [name [value]]                 settings (auto, concurrency, wip, caps, …)
       cond auto on|off                           pick up assigned To Do tickets by itself
-      cond setup                                 save Jira credentials from JIRA_* env
+      cond setup [--check]                       first-run checklist: logins, Jira, repos, hub
       cond maint [on|off|touch FILE]             the technician in the office (hub maintenance)
       cond office                                open the office app
       cond daemon                                run the hub loop (launchd does this)
@@ -765,14 +765,15 @@ do {
     case "daemon": Daemon.runForever()
     case "_saveenv": try Daemon.saveEnv(); print("Saved shell environment for the hub daemon.")
     case "snapshot": print(try Snapshot.json(store: try Store()))
-    case "setup":
-        guard let cfg = JiraConfig.fromEnv() else { die("set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN in this shell first") }
-        try cfg.save()
-        let n = try Jira.search(cfg).count
-        print("\(C.green)●\(C.reset) Jira connected (\(cfg.site)) · \(n) open tickets assigned to you")
-        print("  Saved to ~/.conductor/jira.json (readable only by you) so the office app and hub can read it.")
+    case "setup": try cmdSetup(rest)
+    case "_setup-scan":   // JSON: what the repo finder suggests (read-only)
+        let (s, u) = Setup.scanRepos()
+        let d = try JSONSerialization.data(withJSONObject: ["suggestions": s, "unmatched": u], options: [.prettyPrinted, .sortedKeys])
+        print(String(decoding: d, as: UTF8.self))
+    case "_render":
+        for l in try Setup.render(overwrite: rest.contains("--overwrite")) { print(l) }
     case "jira":
-        guard let cfg = JiraConfig.load() else { die("Jira not set up. Run `cond setup` in a shell that has JIRA_* set.") }
+        guard let cfg = JiraConfig.load() else { die("Jira not set up. Run `cond setup` (or open the office → Setup).") }
         let store = try Store()
         for i in try Jira.search(cfg) {
             let key = i["key"] as? String ?? ""

@@ -8,18 +8,31 @@ Background Jira → PR workers, one chat to manage them, and a pixel office to w
 - `gh` (GitHub) and/or `glab` (GitLab), logged in to where your repos live
 - A Jira Cloud site you can use with an API token
 
-## Set up for your team
-Conductor keeps team-specific names out of the code. Before the first build:
+## Set up (new teammate)
+1. Clone this repo, then run `./scripts/build-app.sh` from Terminal. It builds and installs the app and
+   the `cond` CLI, starts the hub, and prints a checklist.
+2. If anything on the checklist is missing, Conductor Office opens on its **Setup** window. Work down it:
 
-1. `cp config/workspace.example.json config/workspace.json` and fill in your Jira site, its
-   cloudId, your GitHub org/owner and (optionally) the AWS profile for log searches.
-   `config/workspace.json` is gitignored.
-2. Copy `config/repo-map.example.json` to `~/.conductor/repo-map.json` and map each Jira project
-   key to its local repos (path, description, PR target branch).
-3. Export `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` in your shell, then run
-   `./scripts/build-app.sh` (below).
-4. Log the workers' Jira connection in once:
-   `claude --strict-mcp-config --mcp-config ~/.conductor/workers.mcp.json`, then `/mcp` → authenticate.
+   | Item | What you do |
+   |---|---|
+   | Claude Code | **Log in to Claude** opens Terminal on `claude auth login` |
+   | GitHub / GitLab | **Log in** opens `gh auth login --web` (or `glab auth login`); one of them is enough |
+   | Jira | Type your site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The site's cloudId is looked up for you |
+   | Workers' Jira login | **Log in for workers** opens Claude Code; type `/mcp`, choose `jira`, then Authenticate (once) |
+   | Your repos | **Find my repos** looks through your code folders and suggests which repo belongs to which Jira project, from the ticket keys in its branches and commits. Untick any wrong guesses, check the PR target branch, then Save. **Add a folder…** for anything it missed |
+   | Hub | Starts by itself; **Start the hub** if it stopped |
+
+   Each item is checked again when you come back from Terminal. The same walkthrough runs in Terminal
+   with `cond setup` (`cond setup --check` just prints the checklist).
+
+Everything is saved on your Mac only, under `~/.conductor/`: Jira credentials in `jira.json` (readable only
+by you), your repos in `repo-map.json`, and workspace values in `workspace.json`. To redo a part, use
+**Change** / **Find more repos** in the Setup window, or `cond setup --jira` / `cond setup --repos`.
+
+### Before rolling it out to a team
+Copy `config/workspace.example.json` to `config/workspace.json` only if you want to pin the values (Jira site,
+GitHub org, AWS profile) for everyone who builds from your checkout. Otherwise Setup fills them in: the Jira
+site and cloudId from the Jira step, and the GitHub owner from the remotes of the repos you saved.
 
 ### Skills and agents
 Workers run Claude Code skills. The build installs the ones in `skills/` and `agents/` into
@@ -44,8 +57,9 @@ install your own log-search skill or `log-investigator` agent.
 ```
 ./scripts/build-app.sh
 ```
-Run it from a shell that has your usual environment (PATH, JIRA_* …): it builds the app and CLI,
-saves Jira credentials and your environment for the hub, and (re)starts the hub daemon under launchd.
+Run it from Terminal so it picks up your usual environment (PATH and friends): it builds the app and
+CLI, saves that environment for the hub, (re)starts the hub daemon under launchd, and prints the setup
+checklist. Your Jira connection, repos and skills you've edited are kept.
 
 ## Daily use
 ```

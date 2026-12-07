@@ -16,10 +16,11 @@ public struct JiraConfig: Codable {
         return JiraConfig(baseURL: b, email: m, token: t)
     }
 
+    /// The saved connection (from Setup or `cond setup`), else JIRA_* in the environment. The file wins so a
+    /// connection changed in Setup isn't shadowed by old JIRA_* values in the hub's saved environment.
     public static func load() -> JiraConfig? {
-        if let env = fromEnv() { return env }
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(JiraConfig.self, from: data)
+        if let data = try? Data(contentsOf: file), let cfg = try? JSONDecoder().decode(JiraConfig.self, from: data) { return cfg }
+        return fromEnv()
     }
 
     public func save() throws {
@@ -64,8 +65,18 @@ public enum Jira {
     }
 
     public static func myAccountId(_ cfg: JiraConfig) throws -> String {
-        let obj = try JSONSerialization.jsonObject(with: request(cfg, "GET", "/rest/api/3/myself")) as? [String: Any]
-        return obj?["accountId"] as? String ?? ""
+        try myself(cfg)["accountId"] as? String ?? ""
+    }
+
+    /// The signed-in user (accountId, displayName, emailAddress …); throws on bad credentials.
+    public static func myself(_ cfg: JiraConfig) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: request(cfg, "GET", "/rest/api/3/myself")) as? [String: Any] ?? [:]
+    }
+
+    /// Keys of every project you can see.
+    public static func projectKeys(_ cfg: JiraConfig) throws -> Set<String> {
+        let list = try JSONSerialization.jsonObject(with: request(cfg, "GET", "/rest/api/3/project")) as? [[String: Any]] ?? []
+        return Set(list.compactMap { $0["key"] as? String })
     }
 
     /// Newest comments first: (authorAccountId, created epoch).
