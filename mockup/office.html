@@ -323,6 +323,27 @@ header .sub{display:none}
 .fw[hidden]{display:none}
 .fw-head{cursor:move;user-select:none;touch-action:none}
 .fw .x{padding:0 8px;font-size:16px;line-height:1.4}
+/* Setup window: the first-run checklist (Setup.swift runs the checks). */
+#setupWin{width:min(500px,calc(100vw - 24px))}
+#setup .lead{margin:2px 0 12px;color:var(--muted);font-size:14px}
+.setup{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.setup>li{display:grid;grid-template-columns:22px 1fr;gap:8px;align-items:start}
+.setup .st{font-family:var(--f-mono);font-weight:700;font-size:16px;text-align:center;line-height:22px}
+.setup>li.ok .st{color:var(--ok)}.setup>li.bad .st{color:var(--alert)}.setup>li.wait .st{color:var(--wait)}
+.setup b{display:block;font-size:15px}
+.setup .repos b{display:inline;font-size:13px}
+.setup .det{display:block;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.setup .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.setup .cmd{font-family:var(--f-mono);font-size:11.5px;color:var(--muted);background:rgba(0,0,0,.25);padding:1px 5px;overflow-wrap:anywhere}
+.setup form{display:grid;gap:8px;margin-top:8px}
+.setup label{display:grid;gap:3px;font-size:13px;color:var(--muted)}
+.setup input[type=text],.setup input[type=email],.setup input[type=password]{font:inherit;font-size:14px;color:var(--fg);background:var(--ink);border:2px solid var(--line);padding:5px 8px;width:100%;box-sizing:border-box}
+.setup .lnk{font-size:13px}
+.setup .err{color:var(--alert);font-size:13px;margin:0}
+.setup .repos{display:grid;gap:6px;margin-top:8px;max-height:320px;overflow:auto;padding-right:4px}
+.setup .repo{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;font-size:13px;color:var(--fg)}
+.setup .repo .br{width:84px;font-size:12px;padding:3px 6px}
+.tools .mini.due::after{content:"";display:inline-block;width:7px;height:7px;background:var(--alert);margin-left:6px;vertical-align:1px}
 #chatBox{right:16px;bottom:16px;width:min(400px,calc(100vw - 24px))}
 #chatBox.min{overflow:hidden}
 #chatBox.min > :not(.box-head){display:none}
@@ -354,7 +375,7 @@ header .sub{display:none}
     </div>
     <div class="hdr-right">
       <div class="pills" id="pills" aria-live="polite"></div>
-      <nav class="tools" aria-label="Windows"><button type="button" class="mini" data-win="chatBox">Chat</button><button type="button" class="mini" data-win="floorWin">Floor</button><button type="button" class="mini" data-win="cmdBoard">Commands</button><button type="button" class="mini" data-win="legendWin">Legend</button><button type="button" class="mini" data-win="logWin">Log</button></nav>
+      <nav class="tools" aria-label="Windows"><button type="button" class="mini" data-win="setupWin" title="Logins, Jira and repos: what workers need">Setup</button><button type="button" class="mini" data-win="chatBox">Chat</button><button type="button" class="mini" data-win="floorWin">Floor</button><button type="button" class="mini" data-win="cmdBoard">Commands</button><button type="button" class="mini" data-win="legendWin">Legend</button><button type="button" class="mini" data-win="logWin">Log</button></nav>
     </div>
   </header>
 
@@ -387,6 +408,10 @@ header .sub{display:none}
       <section class="box fw" id="floorWin" hidden>
         <div class="box-head fw-head"><h2>On the floor</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
         <div class="floor" id="floor"></div>
+      </section>
+      <section class="box fw" id="setupWin" hidden>
+        <div class="box-head fw-head"><h2>Setup</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+        <div id="setup" aria-live="polite"></div>
       </section>
       <section class="box fw" id="legendWin" hidden>
         <div class="box-head fw-head"><h2>What the animations mean</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
@@ -2428,7 +2453,7 @@ window.conductorToast = msg => toast(String(msg));
 
 /* ---------- floating windows (chat, card, floor, commands, legend, log) ---------- */
 let fwZ = 30;
-const FW_IDS = ['chatBox', 'floorWin', 'cmdBoard', 'legendWin', 'logWin'];
+const FW_IDS = ['chatBox', 'floorWin', 'cmdBoard', 'legendWin', 'logWin', 'setupWin'];
 function fwFront(el) { el.style.zIndex = String(++fwZ); }
 function fwSave() {
   const s = {};
@@ -2470,6 +2495,129 @@ document.querySelector('.tools').addEventListener('click', ev => {
   fwShow(b.dataset.win);
   if (b.dataset.win === 'chatBox' && !$('#chatBox').hidden) $('#chatIn').focus({ preventScroll: true });
 });
+
+/* ---------- Setup: first-run checklist (the app runs the checks: Setup.swift; `cond setup` is the same in Terminal) ---------- */
+const TOKEN_PAGE = 'https://id.atlassian.com/manage-profile/security/api-tokens';
+const SETUP_FIX = { claude: 'Log in to Claude', git: 'Log in', workersJira: 'Log in for workers', hub: 'Start the hub' };
+let setupData = LIVE ? null : { jira: { site: '', email: '' }, items: [
+  { id: 'claude', title: 'Claude Code', ok: true, detail: 'Logged in as you@company.com', fix: '' },
+  { id: 'git', title: 'GitHub / GitLab', ok: true, detail: 'GitHub (gh): logged in · GitLab (glab): not installed', fix: '' },
+  { id: 'jira', title: 'Jira', ok: false, detail: 'Not connected yet: your site, email and an API token.', fix: '' },
+  { id: 'workersJira', title: "Workers' Jira login", ok: false, detail: 'One-time login. In the Terminal that opens, type /mcp, choose jira, then Authenticate.', fix: 'claude --strict-mcp-config --mcp-config ~/.conductor/workers.mcp.json' },
+  { id: 'repos', title: 'Your repos', ok: false, detail: "No repos yet. Find them so workers know where each Jira project's code lives.", fix: '' },
+  { id: 'hub', title: 'Hub', ok: true, detail: 'Running: it starts workers and picks up queued tickets', fix: '' },
+] };
+let setupForm = null, setupScan = null, setupAutoShown = false;
+function setupMissing() { return setupData ? setupData.items.filter(i => !i.ok && !i.checking).length : 0; }
+function setupActions(it) {
+  if (it.checking) return '';
+  if (it.id === 'jira') {
+    if (setupForm !== 'jira') return `<div class="acts"><button type="button" class="mini" data-setup="jiraForm">${it.ok ? 'Change' : 'Connect Jira'}</button></div>`;
+    const j = setupData.jira || {};
+    return `<form id="setupJira">
+      <label>Jira site<input name="site" type="text" placeholder="your-company.atlassian.net" value="${esc(j.site || '')}" autocomplete="off" spellcheck="false"></label>
+      <label>Atlassian email<input name="email" type="email" value="${esc(j.email || '')}" autocomplete="off" spellcheck="false"></label>
+      <label><span>API token · <button type="button" class="lnk" data-setup="token">make one ↗</button> (Create API token, then copy it)</span><input name="token" type="password" autocomplete="off"></label>
+      <p class="err" id="setupJiraErr" hidden></p>
+      <div class="acts"><button type="submit" id="setupJiraGo">Connect</button><button type="button" class="mini" data-setup="jiraCancel">Cancel</button></div>
+      <span class="det">Saved on this Mac only (~/.conductor/jira.json, readable only by you).</span></form>`;
+  }
+  if (it.id === 'repos') {
+    const busy = setupScan && setupScan.busy;
+    let h = `<div class="acts"><button type="button" class="mini" data-setup="scan"${busy ? ' disabled' : ''}>${busy ? 'Looking through your folders…' : it.ok ? 'Find more repos' : 'Find my repos'}</button><button type="button" class="mini" data-setup="pick">Add a folder…</button></div>`;
+    if (setupScan && !busy) h += setupScanHtml();
+    return h;
+  }
+  return it.fix && !it.ok ? `<div class="acts"><button type="button" class="mini" data-setup="login" data-id="${esc(it.id)}">${SETUP_FIX[it.id] || 'Fix'}</button><code class="cmd">${esc(it.fix)}</code></div>` : '';
+}
+function setupScanHtml() {
+  const s = setupScan;
+  let h = '<div class="repos">';
+  if (!s.list.length) h += '<span class="det">Nothing new: every repo found is already set up.</span>';
+  s.list.forEach((x, i) => {
+    h += `<label class="repo"><input type="checkbox" data-ri="${i}"${x.on ? ' checked' : ''}><span><b>${esc(x.project)}</b> → ${esc(x.path)}<span class="det">${esc(x.desc)}${x.hits ? ` · ${x.hits} ticket mentions` : ''}</span></span><input class="br" type="text" data-rb="${i}" value="${esc(x.targetBranch || '')}" title="Branch its PRs go into" placeholder="PR into"></label>`;
+  });
+  for (const k of s.unmatched) h += `<span class="det">No repo found for <b>${esc(k)}</b> (you have open tickets there). <button type="button" class="lnk" data-setup="pick" data-key="${esc(k)}">Choose its folder…</button></span>`;
+  h += '</div>';
+  const n = s.list.filter(x => x.on).length;
+  if (s.list.length) h += `<div class="acts"><button type="button" data-setup="saveRepos"${n ? '' : ' disabled'}>Save ${n} repo${n === 1 ? '' : 's'}</button><span class="det">Ticked ones are the project each repo mostly works on.</span></div>`;
+  return h;
+}
+function renderSetup() {
+  const el = $('#setup'); if (!el) return;
+  const btn = document.querySelector('.tools [data-win="setupWin"]'); if (btn) btn.classList.toggle('due', setupMissing() > 0);
+  // Keep what's typed in the Jira form across re-renders (a check finishing mid-typing).
+  const kept = {}, focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.name : null;
+  el.querySelectorAll('#setupJira input').forEach(i => { kept[i.name] = i.value; });
+  if (!setupData) { el.innerHTML = '<p class="lead">Checking…</p>'; return; }
+  const n = setupMissing();
+  let h = `<p class="lead">${n ? `${n} thing${n === 1 ? '' : 's'} to sort out before workers can pick up tickets. Fix them in any order; each one is checked again after.` : 'All set: workers have everything they need.'}</p><ol class="setup">`;
+  for (const it of setupData.items) {
+    const cls = it.checking ? 'wait' : it.ok ? 'ok' : 'bad';
+    h += `<li class="${cls}"><span class="st">${it.checking ? '…' : it.ok ? '✓' : '✗'}</span><div><b>${esc(it.title)}</b><span class="det">${esc(it.detail)}</span>${setupActions(it)}</div></li>`;
+  }
+  el.innerHTML = h + '</ol><div class="acts" style="margin-top:12px"><button type="button" class="mini" data-setup="check">Check again</button></div>';
+  el.querySelectorAll('#setupJira input').forEach(i => { if (kept[i.name] != null) i.value = kept[i.name]; if (i.name === focus) i.focus({ preventScroll: true }); });
+}
+function setupCheck() {
+  if (!LIVE) { toast('In the app, this runs every check again.'); return; }
+  if (setupData) { setupData.items.forEach(i => { i.checking = true; }); renderSetup(); }
+  post({ act: 'setupCheck' });
+}
+window.conductorSetup = d => {
+  setupData = d; renderSetup();
+  if (d.auto && !setupAutoShown && setupMissing() > 0) { setupAutoShown = true; fwShow('setupWin', true); }
+};
+window.conductorSetupJira = r => {
+  if (r.ok) { setupForm = null; toast(`Jira connected as ${r.name}.`); setupCheck(); return; }
+  const e = $('#setupJiraErr'), go = $('#setupJiraGo');
+  if (e) { e.textContent = r.error || 'Couldn\'t connect.'; e.hidden = false; }
+  if (go) { go.disabled = false; go.textContent = 'Connect'; }
+};
+window.conductorSetupScan = r => {
+  setupScan = { busy: false, list: r.suggestions.filter(x => !x.mapped).map(x => ({ ...x, on: !!x.primary })), unmatched: r.unmatched || [] };
+  renderSetup();
+};
+window.conductorSetupPicked = x => {
+  if (!setupScan || setupScan.busy) setupScan = { busy: false, list: [], unmatched: [] };
+  setupScan.list.push({ ...x, on: true });
+  setupScan.unmatched = setupScan.unmatched.filter(k => k !== x.project);
+  renderSetup();
+};
+window.conductorSetupSaved = n => { setupScan = null; toast(`Saved ${n} repo${n === 1 ? '' : 's'}.`); setupCheck(); };
+$('#setup').addEventListener('click', ev => {
+  const b = ev.target.closest('[data-setup]'); if (!b) return;
+  const a = b.dataset.setup;
+  if (a === 'check') setupCheck();
+  else if (a === 'jiraForm') { setupForm = 'jira'; renderSetup(); $('#setupJira input')?.focus({ preventScroll: true }); }
+  else if (a === 'jiraCancel') { setupForm = null; renderSetup(); }
+  else if (a === 'token') { if (LIVE) post({ act: 'url', url: TOKEN_PAGE }); else window.open(TOKEN_PAGE, '_blank'); }
+  else if (a === 'login') { if (LIVE) post({ act: 'setupLogin', id: b.dataset.id }); else toast('In the app, this opens Terminal on the login.'); }
+  else if (a === 'scan') {
+    if (!LIVE) { window.conductorSetupScan({ suggestions: [{ project: 'SHOP', path: '~/code/shop-app', desc: 'shop-app (Flutter app)', targetBranch: 'develop', hits: 212, primary: true }, { project: 'SHOP', path: '~/code/shop-api', desc: 'shop-api (Java (Maven) service)', targetBranch: 'develop', hits: 180, primary: true }, { project: 'ADMIN', path: '~/code/shop-api', desc: 'shop-api (Java (Maven) service)', targetBranch: 'develop', hits: 31, primary: false }], unmatched: ['OPS'] }); return; }
+    setupScan = { busy: true }; renderSetup(); post({ act: 'setupScan' });
+  }
+  else if (a === 'pick') { if (LIVE) post({ act: 'setupPick', key: b.dataset.key || '' }); else toast('In the app, this opens a folder picker.'); }
+  else if (a === 'saveRepos') {
+    const entries = setupScan.list.filter(x => x.on).map(x => ({ project: x.project, path: x.path, desc: x.desc || '', targetBranch: x.targetBranch || '' }));
+    if (LIVE) post({ act: 'setupSaveRepos', entries }); else window.conductorSetupSaved(entries.length);
+  }
+});
+$('#setup').addEventListener('input', ev => {
+  const t = ev.target;
+  if (t.dataset.ri != null) { setupScan.list[+t.dataset.ri].on = t.checked; renderSetup(); }
+  else if (t.dataset.rb != null) setupScan.list[+t.dataset.rb].targetBranch = t.value.trim();
+});
+$('#setup').addEventListener('submit', ev => {
+  if (ev.target.id !== 'setupJira') return;
+  ev.preventDefault();
+  const f = new FormData(ev.target), go = $('#setupJiraGo'), e = $('#setupJiraErr');
+  if (e) e.hidden = true;
+  if (go) { go.disabled = true; go.textContent = 'Connecting…'; }
+  const v = { site: String(f.get('site') || ''), email: String(f.get('email') || ''), token: String(f.get('token') || '') };
+  if (LIVE) post({ act: 'setupJira', ...v }); else setTimeout(() => window.conductorSetupJira(v.token ? { ok: true, name: 'You' } : { ok: false, error: 'Fill in the site, your email and the API token.' }), 400);
+});
+renderSetup();
 // Drag a window by its title bar; bring it to the front on any click.
 let fwDrag = null;
 document.addEventListener('pointerdown', ev => {

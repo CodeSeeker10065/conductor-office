@@ -59,59 +59,17 @@ codesign --force --deep -s - "$APP" >/dev/null 2>&1 || echo "warning: ad-hoc cod
 mkdir -p "$HOME/.local/bin" "$HOME/.conductor"
 ln -sf "$APP/Contents/MacOS/cond" "$HOME/.local/bin/cond"
 print -r -- "$PWD" > "$HOME/.conductor/source-root"
-# Workspace settings (Jira site, GitHub owner, AWS profile): config/workspace.json, made from
-# config/workspace.example.json. The prompts in config/ carry {{PLACEHOLDERS}} filled from it here.
-if [[ ! -f config/workspace.json ]]; then
-  cp config/workspace.example.json config/workspace.json
-  echo "warning: created config/workspace.json from the example; fill in your Jira site, GitHub owner, then rerun"
-fi
-cp config/workspace.json "$HOME/.conductor/workspace.json"
-for f in unattended.md conductor.md; do
-  /usr/bin/python3 - config/workspace.json "config/$f" "$HOME/.conductor/$f" <<'PYRENDER'
-import json, os, sys
-ws = json.load(open(sys.argv[1]))
-home = os.path.expanduser('~')
-vals = {
-    'JIRA_SITE': ws.get('jiraSite', ''),
-    'JIRA_CLOUD_ID': ws.get('jiraCloudId', ''),
-    'GITHUB_OWNER': ws.get('githubOwner', ''),
-    'CLAUDE_MEMORY_INDEX': '~/.claude/projects/' + home.replace('/', '-') + '/memory/MEMORY.md',
-}
-s = open(sys.argv[2]).read()
-for k, v in vals.items():
-    s = s.replace('{{' + k + '}}', v)
-open(sys.argv[3], 'w').write(s)
-PYRENDER
-done
-
-# Skills and agents the workers run (skills/, agents/): installed into ~/.claude with the same placeholders
-# filled in. One you already have (same name) is never overwritten; `CONDUCTOR_SKILLS=overwrite` replaces it.
-/usr/bin/python3 - config/workspace.json "${CONDUCTOR_SKILLS:-keep}" <<'PYSKILLS'
-import json, sys, pathlib
-ws = json.load(open(sys.argv[1])); overwrite = sys.argv[2] == 'overwrite'
-vals = {'JIRA_SITE': ws.get('jiraSite', ''), 'JIRA_CLOUD_ID': ws.get('jiraCloudId', ''),
-        'GITHUB_OWNER': ws.get('githubOwner', '')}
-claude = pathlib.Path.home() / '.claude'
-def render(src, dst):
-    s = src.read_text()
-    for k, v in vals.items(): s = s.replace('{{' + k + '}}', v)
-    dst.parent.mkdir(parents=True, exist_ok=True); dst.write_text(s)
-for d in sorted(pathlib.Path('skills').iterdir()):
-    if not d.is_dir(): continue
-    target = claude / 'skills' / d.name
-    if target.exists() and not overwrite: print(f"  skill {d.name}: kept yours"); continue
-    for f in d.rglob('*'):
-        if f.is_file(): render(f, target / f.relative_to(d))
-    print(f"  skill {d.name}: installed")
-for f in sorted(pathlib.Path('agents').glob('*.md')):
-    target = claude / 'agents' / f.name
-    if target.exists() and not overwrite: print(f"  agent {f.stem}: kept yours"); continue
-    render(f, target); print(f"  agent {f.stem}: installed")
-PYSKILLS
+# Workspace settings (Jira site + cloudId, GitHub owner, AWS profile) live in ~/.conductor/workspace.json.
+# Setup fills them in (the office's Setup window, or `cond setup`); a config/workspace.json, if you keep one, is copied over it.
+[[ -f config/workspace.json ]] && cp config/workspace.json "$HOME/.conductor/workspace.json"
+# Prompts (config/*.md → ~/.conductor) and the workers' skills and agents (skills/, agents/ → ~/.claude), with those
+# values filled in. One you already have is kept unless Conductor installed it and you haven't changed it since;
+# `CONDUCTOR_SKILLS=overwrite` replaces them all. Setup re-runs this whenever the values change.
+"$HOME/.local/bin/cond" _render $([[ "${CONDUCTOR_SKILLS:-}" == overwrite ]] && echo --overwrite)
 COND="$HOME/.local/bin/cond"
 
 # Save Jira credentials for the app when this shell has them.
-if [[ -n "${JIRA_API_TOKEN:-}" ]]; then "$COND" setup || echo "warning: cond setup failed"; fi
+if [[ -n "${JIRA_API_TOKEN:-}" ]]; then "$COND" setup --from-env || echo "warning: cond setup --from-env failed"; fi
 
 # Lean MCP config for workers: only the Atlassian MCP v2 server, named `jira` (cuts startup tokens).
 # Interactive sessions use the claude.ai Atlassian connector instead; workers can't (--strict-mcp-config),
@@ -209,3 +167,11 @@ echo "Installed:"
 echo "  $APP"
 echo "  $HOME/.local/bin/cond -> app bundle"
 echo "  $HOME/.conductor/unattended.md"
+
+# First-run checklist: logins, Jira, repos, hub. Anything missing → open the office, whose Setup window walks through it.
+echo ""
+if ! "$COND" setup --check; then
+  echo ""
+  echo "Finish setup in Conductor Office (it opens on the Setup window), or run: cond setup"
+  open -a "$APP" >/dev/null 2>&1 || true
+fi

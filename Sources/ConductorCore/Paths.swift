@@ -60,11 +60,7 @@ public enum Paths {
 /// config/workspace.json (copy config/workspace.example.json to start). Keeps team-specific
 /// names (Jira site, GitHub owner, AWS profile) out of the code.
 public enum Workspace {
-    static var values: [String: Any] {
-        guard let data = try? Data(contentsOf: Paths.root.appendingPathComponent("workspace.json")),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        return obj
-    }
+    static var values: [String: Any] { Setup.workspace() }
     static func string(_ key: String) -> String? {
         guard let v = values[key] as? String, !v.isEmpty else { return nil }
         return v
