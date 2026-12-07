@@ -156,7 +156,7 @@ func cmdStatus() throws {
     let store = try Store()
     let now = Date().timeIntervalSince1970
     print(hubLine(store))
-    let tickets = try store.tickets().filter { $0.stage != .stopped && ($0.stage != .done || now - $0.updatedAt < 86400) }
+    let tickets = try store.tickets().filter { !$0.archived && $0.stage != .stopped && ($0.stage != .done || now - $0.updatedAt < 86400) }
     if tickets.isEmpty { print("\nNothing on the floor. Start one with `cond run <KEY>` or `cond queue <KEY>`."); return }
     print("\n\(C.bold)\(pad("TICKET", 13)) \(pad("STAGE", 9)) \(pad("TIME", 7)) NOTE\(C.reset)")
     for t in tickets {

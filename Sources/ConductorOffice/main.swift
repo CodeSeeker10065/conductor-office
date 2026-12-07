@@ -551,6 +551,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let text = body["text"] as? String ?? ""
             try? FileManager.default.createDirectory(at: Paths.root, withIntermediateDirectories: true)
             try? Data(text.utf8).write(to: Paths.notebook, options: .atomic)
+        case "stop":
+            // The worker card's Stop (after the page asked "Stop KEY?"): same as `cond stop KEY`.
+            guard key.range(of: #"^[A-Z][A-Z0-9]+-[0-9]+$"#, options: .regularExpression) != nil else { return }
+            runCond(["stop", key], failPrefix: "Couldn't stop \(key)")
+        case "dismiss":
+            // The worker card's Dismiss: file a done/failed/stopped worker away so its desk empties. Nothing is deleted.
+            if store == nil { store = try? Store() }
+            guard let store else { return }
+            if (try? store.dismiss(key)) != true { toastPage("\(key) is still running, so it wasn't dismissed.") }
+            push()
         case "run":
             // Drag-and-drop from the Jira popup: start a worker now (same as `cond run KEY`).
             guard key.range(of: #"^[A-Z][A-Z0-9]+-[0-9]+$"#, options: .regularExpression) != nil else { return }
