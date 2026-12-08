@@ -7,7 +7,7 @@ import CryptoKit
 /// here: the check names the tool's own login command, and the caller runs it in a terminal.
 public enum Setup {
     public struct Item {
-        public let id: String       // claude · git · jira · workersJira · repos · hub
+        public let id: String       // claude · git · jira · workersJira · repos · skills · hub
         public let title: String
         public let ok: Bool
         public let detail: String
@@ -16,9 +16,9 @@ public enum Setup {
         public var json: [String: Any] { ["id": id, "title": title, "ok": ok, "detail": detail, "fix": fix ?? ""] }
     }
 
-    public static let order = ["claude", "git", "jira", "workersJira", "repos", "hub"]
+    public static let order = ["claude", "git", "jira", "workersJira", "repos", "skills", "hub"]
     public static let tokenPage = "https://id.atlassian.com/manage-profile/security/api-tokens"
-    static let hubLabel = "com.tohjingwei.conductor"
+    static let hubLabel = "com.conductoroffice.hub"
 
     // MARK: running other tools
 
@@ -75,6 +75,7 @@ public enum Setup {
         case "jira": return checkJira()
         case "workersJira": return checkWorkersJira()
         case "repos": return checkRepos()
+        case "skills": return checkSkills()
         default: return checkHub()
         }
     }
@@ -91,6 +92,23 @@ public enum Setup {
         return Item(id: "claude", title: title, ok: ok,
                     detail: ok ? (who.isEmpty ? "Logged in" : "Logged in as \(who)") : "Not logged in",
                     fix: ok ? nil : "claude auth login")
+    }
+
+    /// Which of the user's skills workers run for each role; a chosen skill that's gone is a problem.
+    static func checkSkills() -> Item {
+        let list = Skills.available()
+        var parts: [String] = [], missing: [String] = []
+        for r in SkillRole.allCases {
+            let n = Skills.chosen(r)
+            if Skills.find(n, in: list) != nil { parts.append("\(r.title) /\(n)") }
+            else if r.optional && n == r.defaultName { parts.append("\(r.title): none") }
+            else { missing.append("/\(n) (\(r.title))") }
+        }
+        let ok = missing.isEmpty
+        return Item(id: "skills", title: "Skills", ok: ok,
+                    detail: ok ? parts.joined(separator: " · ") + ". Choose any skill of yours for each."
+                               : "Not installed: \(missing.joined(separator: ", ")). Choose one of your skills instead.",
+                    fix: nil)
     }
 
     static func checkGitHosts() -> Item {
@@ -304,7 +322,9 @@ public enum Setup {
         promptVals["CLAUDE_MEMORY_INDEX"] = "~/.claude/projects/" + Paths.home.path.replacingOccurrences(of: "/", with: "-") + "/memory/MEMORY.md"
         for f in ["unattended.md", "conductor.md"] {
             if let s = try? String(contentsOf: root.appendingPathComponent("config/\(f)"), encoding: .utf8) {
-                try fill(s, promptVals).write(to: Paths.root.appendingPathComponent(f), atomically: true, encoding: .utf8)
+                // Write only on change: the office tells old chats their prompt changed by comparing mtimes.
+                let dst = Paths.root.appendingPathComponent(f), text = fill(s, promptVals)
+                if (try? String(contentsOf: dst, encoding: .utf8)) != text { try text.write(to: dst, atomically: true, encoding: .utf8) }
             }
         }
 

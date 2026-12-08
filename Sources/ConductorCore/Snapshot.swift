@@ -6,8 +6,8 @@ public enum Snapshot {
         let now = Date().timeIntervalSince1970
         let startOfDay = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let all = try store.tickets()
-        // Show everything that is still open, plus what finished today.
-        let visible = all.filter { $0.stage != .stopped && ($0.stage != .done || $0.updatedAt >= startOfDay) }
+        // Show everything that is still open, plus what finished today; dismissed (archived) ones are off the floor.
+        let visible = all.filter { !$0.archived && $0.stage != .stopped && ($0.stage != .done || $0.updatedAt >= startOfDay) }
 
         let tickets: [[String: Any]] = visible.map { t in
             let end = t.stage.isRunning ? now : t.updatedAt

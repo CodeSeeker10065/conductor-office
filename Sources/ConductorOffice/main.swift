@@ -388,6 +388,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     DispatchQueue.main.async { self.toastPage("Couldn't save the repos: \(error)") }
                 }
             }
+        case "setupSkills":
+            // The user's skills and the current pick for each role, for the Skills picker.
+            setupQueue.async {
+                let list = Skills.available().map(\.json)
+                let roles: [[String: Any]] = SkillRole.allCases.map {
+                    ["id": $0.rawValue, "title": $0.title, "help": $0.help, "chosen": Skills.chosen($0),
+                     "def": $0.defaultName, "optional": $0.optional]
+                }
+                DispatchQueue.main.async { self.sendToPage("conductorSetupSkills", ["roles": roles, "skills": list]) }
+            }
+        case "setupSaveSkills":
+            let picks = (body["skills"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+            setupQueue.async {
+                var errors: [String] = []
+                for r in SkillRole.allCases {
+                    guard let v = picks[r.rawValue] else { continue }
+                    do { try Skills.set(r, v) } catch { errors.append("\(r.title): \(error)") }
+                }
+                DispatchQueue.main.async {
+                    self.sendToPage("conductorSetupSkillsSaved", ["ok": errors.isEmpty, "error": errors.joined(separator: "\n")])
+                    if errors.isEmpty { self.runSetupCheck() }
+                }
+            }
         default: break
         }
     }
@@ -428,12 +451,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         sendToPage("conductorVinyl", v)
     }
 
-    /// Bring Vinyl 33⅓ to the front (opening its window), or launch it.
+    /// Where to get Vinyl 33⅓ when it isn't installed.
+    private static let vinylRepo = URL(string: "https://github.com/CodeSeeker10065/vinyl33")!
+
+    /// Bring Vinyl 33⅓ to the front (opening its window), or launch it; not installed → open its repo to get it.
     private func openVinyl() {
         let fallback = URL(fileURLWithPath: NSHomeDirectory() + "/Documents/Vinyl33/build/Vinyl 33⅓.app")
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.vinylID)
                 ?? (FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil) else {
-            sendToPage("conductorToast", "Vinyl 33⅓ isn't installed.")
+            sendToPage("conductorToast", "Vinyl 33⅓ isn't installed. Opening its page so you can get it.")
+            NSWorkspace.shared.open(Self.vinylRepo)
             return
         }
         let cfg = NSWorkspace.OpenConfiguration()
@@ -551,6 +578,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             let text = body["text"] as? String ?? ""
             try? FileManager.default.createDirectory(at: Paths.root, withIntermediateDirectories: true)
             try? Data(text.utf8).write(to: Paths.notebook, options: .atomic)
+        case "stop":
+            // The worker card's Stop (after the page asked "Stop KEY?"): same as `cond stop KEY`.
+            guard key.range(of: #"^[A-Z][A-Z0-9]+-[0-9]+$"#, options: .regularExpression) != nil else { return }
+            runCond(["stop", key], failPrefix: "Couldn't stop \(key)")
+        case "dismiss":
+            // The worker card's Dismiss: file a done/failed/stopped worker away so its desk empties. Nothing is deleted.
+            if store == nil { store = try? Store() }
+            guard let store else { return }
+            if (try? store.dismiss(key)) != true { toastPage("\(key) is still running, so it wasn't dismissed.") }
+            push()
         case "run":
             // Drag-and-drop from the Jira popup: start a worker now (same as `cond run KEY`).
             guard key.range(of: #"^[A-Z][A-Z0-9]+-[0-9]+$"#, options: .regularExpression) != nil else { return }
@@ -571,7 +608,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         case "calendarSettings":
             if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") { NSWorkspace.shared.open(u) }
         case "vinyl": openVinyl()
-        case "setupCheck", "setupLogin", "setupJira", "setupScan", "setupPick", "setupSaveRepos": setupAction(act, body)
+        case "setupCheck", "setupLogin", "setupJira", "setupScan", "setupPick", "setupSaveRepos", "setupSkills", "setupSaveSkills":
+            setupAction(act, body)
         case "url":
             if let s = body["url"] as? String, let u = URL(string: s), u.scheme == "https" { NSWorkspace.shared.open(u) }
         case "log":

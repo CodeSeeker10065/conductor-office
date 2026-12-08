@@ -43,6 +43,18 @@ func validKey(_ s: String) -> String? {
     return k.range(of: #"^[A-Z][A-Z0-9]+-\d+$"#, options: .regularExpression) != nil ? k : nil
 }
 
+/// Printed when `cond run` / `cond queue` get no key, `--help`, or something that isn't a key. The conductor chat
+/// reads this when work has no ticket yet, so it must point at the way forward, not stop at "needs a key".
+let noTicketHelp = """
+No Jira ticket yet? Create it and start the worker in one step:
+  cond new --project KEY --type Story|Task|Bug --title "…" [--priority Medium] [--relates KEY]... \\
+           [--run|--queue] [--repo PATH]... --description-file - <<'EOF'
+  <ticket description in Markdown>
+  EOF
+  (--description "text" or --description-file PATH also work)
+  (only after the user said yes or asked you to start the work; format the text with the jira-* template skill)
+"""
+
 /// Parse `KEY... [--repo P]... [--title T] [--priority N]`.
 func parseTicketArgs(_ args: [String]) -> (keys: [String], repos: [String], title: String?, priority: Int) {
     var keys: [String] = [], repos: [String] = [], title: String?, priority = 0
@@ -52,8 +64,11 @@ func parseTicketArgs(_ args: [String]) -> (keys: [String], repos: [String], titl
         case "--repo": i += 1; if i < args.count { repos.append(args[i]) }
         case "--title": i += 1; if i < args.count { title = args[i] }
         case "--priority": i += 1; if i < args.count { priority = Int(args[i]) ?? 0 }
+        case "-h", "--help", "help":
+            print("usage: cond run <JIRA-KEY> [--repo PATH]... [--title TEXT]\n       cond queue <KEY>... [--priority N] [--repo PATH]\n\n" + noTicketHelp)
+            exit(0)
         default:
-            guard let k = validKey(args[i]) else { die("'\(args[i])' is not a Jira key") }
+            guard let k = validKey(args[i]) else { die("'\(args[i])' is not a Jira key.\n\n" + noTicketHelp) }
             keys.append(k)
         }
         i += 1
@@ -75,7 +90,7 @@ func enqueueTickets(_ store: Store, _ keys: [String], repos: [String], title: St
 
 func cmdRun(_ args: [String]) throws {
     let p = parseTicketArgs(args)
-    guard let key = p.keys.first, p.keys.count == 1 else { die("usage: cond run <JIRA-KEY> [--repo PATH]... [--title TEXT]") }
+    guard let key = p.keys.first, p.keys.count == 1 else { die("usage: cond run <JIRA-KEY> [--repo PATH]... [--title TEXT]\n\n" + noTicketHelp) }
     let store = try Store()
     try enqueueTickets(store, [key], repos: p.repos, title: p.title, priority: 9, event: "Started by you")
     try startWorker(store, key: key)
@@ -83,9 +98,71 @@ func cmdRun(_ args: [String]) throws {
     print("  Live feed: cond watch \(key)   ·   Timeline: cond why \(key)   ·   Office: cond office")
 }
 
+/// `cond new`: create a Jira ticket for work that has none (assigned to the user, moved to To Do, linked), then
+/// optionally start or queue its worker. The conductor runs this only after the user asked for the ticket.
+func cmdNew(_ args: [String]) throws {
+    var project: String?, type = "Task", title: String?, desc: String?, priority: String?, relates: [String] = []
+    var repos: [String] = [], labels: [String] = [], start: String? = nil
+    var i = 0
+    func val() -> String { i += 1; guard i < args.count else { die("\(args[i - 1]) needs a value") }; return args[i] }
+    while i < args.count {
+        switch args[i] {
+        case "--project": project = val().uppercased()
+        case "--type": type = val()
+        case "--title", "--summary": title = val()
+        case "--description": desc = val()
+        case "--description-file":
+            let f = val()
+            if f == "-" || f == "/dev/stdin" { desc = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self); break }
+            guard let t = try? String(contentsOfFile: Paths.expandTilde(f), encoding: .utf8) else { die("can't read \(f)") }
+            desc = t
+        case "--priority": priority = val()
+        case "--relates", "--link":
+            let k = val(); guard let v = validKey(k) else { die("'\(k)' is not a Jira key") }; relates.append(v)
+        case "--label": labels.append(val())
+        case "--repo": repos.append(val())
+        case "--run": start = "run"
+        case "--queue": start = "queue"
+        case "-h", "--help", "help": print(noTicketHelp); exit(0)
+        default: die("unknown option \(args[i])\n\n" + noTicketHelp)
+        }
+        i += 1
+    }
+    guard let project, project.range(of: #"^[A-Z][A-Z0-9]+$"#, options: .regularExpression) != nil else { die("--project KEY is required\n\n" + noTicketHelp) }
+    guard let title, !title.isEmpty else { die("--title is required") }
+    guard let desc, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { die("--description or --description-file is required") }
+    guard let cfg = JiraConfig.load() else { die("Jira not set up. Run `cond setup` (or open the office → Setup).") }
+    // Check repos before touching Jira, so a bad --repo doesn't leave an orphan ticket.
+    if start != nil, repoLines(forKey: "\(project)-0", overrides: repos).isEmpty {
+        die("no repos for project \(project) in the repo map. Pass --repo <path>.")
+    }
+
+    let key = try Jira.createIssue(cfg, project: project, type: type, summary: title, description: desc,
+                                   priority: priority, labels: labels)
+    let url = cfg.site + "/browse/" + key
+    print("\(C.green)●\(C.reset) Created \(C.bold)\(key)\(C.reset) (\(type)) · assigned to you · \(url)")
+    do { if try !Jira.transition(cfg, key: key, to: "To Do") { print("  status: left as created (no transition to To Do)") } }
+    catch { print("  \(C.yellow)couldn't move it to To Do: \(error)\(C.reset)") }
+    for r in relates {
+        do { try Jira.link(cfg, key, relatesTo: r); print("  linked: relates to \(r)") }
+        catch { print("  \(C.yellow)couldn't link \(r): \(error)\(C.reset)") }
+    }
+
+    guard let start else { print("  Start it: cond run \(key)\(repos.map { " --repo \($0)" }.joined())"); return }
+    let store = try Store()
+    if start == "run" {
+        try enqueueTickets(store, [key], repos: repos, title: title, priority: 9, event: "Created and started by you")
+        try startWorker(store, key: key)
+        print("\(C.green)●\(C.reset) Started \(C.bold)\(key)\(C.reset) now. Live feed: cond watch \(key)")
+    } else {
+        try enqueueTickets(store, [key], repos: repos, title: title, priority: 0, event: "Created and queued by you")
+        print("\(C.green)●\(C.reset) Queued \(key).")
+    }
+}
+
 func cmdQueue(_ args: [String]) throws {
     let p = parseTicketArgs(args)
-    if p.keys.isEmpty { die("usage: cond queue <KEY>... [--priority N] [--repo PATH]") }
+    if p.keys.isEmpty { die("usage: cond queue <KEY>... [--priority N] [--repo PATH]\n\n" + noTicketHelp) }
     let store = try Store()
     try enqueueTickets(store, p.keys, repos: p.repos, title: p.title, priority: p.priority, event: "Queued by you")
     print("\(C.green)●\(C.reset) Queued \(p.keys.joined(separator: ", ")).")
@@ -110,7 +187,7 @@ func cmdPrioritize(_ key: String, _ n: Int) throws {
 
 func cmdSupervise(_ args: [String]) throws {
     guard let key = args.first else { die("_supervise needs a key") }
-    var resume: String?; var prompt = "/dev \(key)"
+    var resume: String?; var prompt = "\(Skills.slash(.dev)) \(key)"
     var i = 1
     while i < args.count {
         if args[i] == "--resume", i + 1 < args.count { resume = args[i + 1]; i += 1 }
@@ -129,7 +206,7 @@ func cmdAnswer(_ key: String, _ text: String, eventText: String = "You answered 
     let prompt = """
     Message from the user (via Conductor): \(text)
 
-    Continue the \(t.isJob ? "job" : "/dev run for \(key)") from where you stopped, following the rules you were given. \
+    Continue the \(t.isJob ? "job" : "\(Skills.slash(.dev)) run for \(key)") from where you stopped, following the rules you were given. \
     End with the AUTO-RESULT line as before.
     """
     try startWorker(store, key: key, resumeSid: sid, prompt: prompt, event: ("ok", eventText))
@@ -156,7 +233,7 @@ func cmdStatus() throws {
     let store = try Store()
     let now = Date().timeIntervalSince1970
     print(hubLine(store))
-    let tickets = try store.tickets().filter { $0.stage != .stopped && ($0.stage != .done || now - $0.updatedAt < 86400) }
+    let tickets = try store.tickets().filter { !$0.archived && $0.stage != .stopped && ($0.stage != .done || now - $0.updatedAt < 86400) }
     if tickets.isEmpty { print("\nNothing on the floor. Start one with `cond run <KEY>` or `cond queue <KEY>`."); return }
     print("\n\(C.bold)\(pad("TICKET", 13)) \(pad("STAGE", 9)) \(pad("TIME", 7)) NOTE\(C.reset)")
     for t in tickets {
@@ -311,7 +388,7 @@ func cmdJob(_ args: [String]) throws {
     print("\(C.green)●\(C.reset) \(key) queued (\(recipe.label)). The report lands in `cond inbox`.")
     if recipe.name == "review-pr" {
         let posts = !input.contains("--dry-run")
-        print("  Runs /pr-review \(Recipe.prArgs(input))\(repo.map { " in \($0)" } ?? "")")
+        print("  Runs \(Skills.slash(.review)) \(Recipe.prArgs(input))\(repo.map { " in \($0)" } ?? "")")
         print("  " + (posts ? "Posts one review comment on the PR. It never approves or merges." : "Dry run: nothing is posted."))
     }
     if !Paths.daemonAlive {
@@ -664,6 +741,8 @@ func usage() {
 
     Tickets
       cond run <KEY> [--repo PATH]...            start a worker now (skips the queue)
+      cond new --project KEY --title T --description-file F [--type Story|Task|Bug] [--run|--queue] [--repo PATH]
+                                                 no ticket yet: create it in Jira (assigned to you, To Do), then start it
       cond queue <KEY>... [--priority N]         queue tickets; the hub starts them as slots free up
       cond unqueue <KEY>                         take a ticket out of the queue
       cond prioritize <KEY> <N>                  higher runs first
@@ -685,7 +764,7 @@ func usage() {
 
     Jobs and notes
       cond job <recipe> "input" [--repo PATH]    ad-hoc job; `cond job` lists recipes
-      cond review <PR link> [KEY] [--dry-run]    run /pr-review on a PR/MR; posts one review comment
+      cond review <PR link> [KEY] [--dry-run]    run your PR review skill; posts one review comment
       cond inbox / cond report <JOB-n>           job reports
       cond inbox read|unread|archive|restore <JOB-n>…   manage them (also: read all, archive read, inbox archived)
       cond note "text" / cond note / cond note done <id>
@@ -696,6 +775,7 @@ func usage() {
       cond setup [--check]                       first-run checklist: logins, Jira, repos, hub
       cond maint [on|off|touch FILE]             the technician in the office (hub maintenance)
       cond office                                open the office app
+      cond skills [ROLE SKILL|default] [--list]  which of your skills workers use (dev, review, investigate, logs)
       cond daemon                                run the hub loop (launchd does this)
     """)
 }
@@ -713,6 +793,7 @@ do {
     switch argv.first ?? "help" {
     case "run": try cmdRun(rest)
     case "queue", "q": try cmdQueue(rest)
+    case "new": try cmdNew(rest)
     case "unqueue": try cmdUnqueue(needKey())
     case "prioritize", "prio":
         guard rest.count >= 2, let n = Int(rest[1]) else { die("usage: cond prioritize <KEY> <N>") }
@@ -766,6 +847,7 @@ do {
     case "_saveenv": try Daemon.saveEnv(); print("Saved shell environment for the hub daemon.")
     case "snapshot": print(try Snapshot.json(store: try Store()))
     case "setup": try cmdSetup(rest)
+    case "skills": try cmdSkills(rest)
     case "_setup-scan":   // JSON: what the repo finder suggests (read-only)
         let (s, u) = Setup.scanRepos()
         let d = try JSONSerialization.data(withJSONObject: ["suggestions": s, "unmatched": u], options: [.prettyPrinted, .sortedKeys])

@@ -8,6 +8,7 @@ import ConductorCore
 ///   cond setup --check      print the checklist only (exit 1 if something is missing)
 ///   cond setup --jira       (re)connect Jira even if it works
 ///   cond setup --repos      look for repos even if some are mapped
+///   cond setup --skills     choose which of your skills workers use
 ///   cond setup --from-env   save JIRA_BASE_URL / JIRA_EMAIL / JIRA_API_TOKEN from this shell (used by build-app.sh)
 func cmdSetup(_ args: [String]) throws {
     if args.contains("--from-env") {
@@ -32,15 +33,16 @@ func cmdSetup(_ args: [String]) throws {
     printChecklist([items.first { $0.id == "workersJira" }!])
     print("")
 
-    let forceJira = args.contains("--jira"), forceRepos = args.contains("--repos")
+    let forceJira = args.contains("--jira"), forceRepos = args.contains("--repos"), forceSkills = args.contains("--skills")
     for id in Setup.order {
         guard let item = items.first(where: { $0.id == id }) else { continue }
-        let force = (id == "jira" && forceJira) || (id == "repos" && forceRepos)
+        let force = (id == "jira" && forceJira) || (id == "repos" && forceRepos) || (id == "skills" && forceSkills)
         if item.ok && !force { continue }
         print("\(C.bold)\(item.title)\(C.reset)")
         switch id {
         case "jira": setupJira()
         case "repos": try setupRepos()
+        case "skills": setupSkills()
         default:
             print("  \(item.detail)")
             guard let fix = item.fix else { print("  Fix it, then run `cond setup` again.\n"); continue }
@@ -152,4 +154,40 @@ private func setupRepos() throws {
         try Setup.saveRepos(picks)
         print("  \(C.green)✓\(C.reset) Saved \(picks.count) to ~/.conductor/repo-map.json. Edit the descriptions there any time.")
     }
+}
+
+private func setupSkills() {
+    let list = Skills.available()
+    print("  Workers run one of your skills for each job below. Enter keeps the current one; `default` = the bundled one.")
+    print("  \(C.dim)Your skills: \(list.map(\.name).joined(separator: ", "))\(C.reset)")
+    for r in SkillRole.allCases {
+        print("  \(C.bold)\(r.title)\(C.reset) \(C.dim)\(r.help)\(C.reset)")
+        while true {
+            let v = prompt("    skill", default: Skills.chosen(r))
+            do { try Skills.set(r, v); break } catch { print("    \(C.red)✗\(C.reset) \(error)") }
+        }
+    }
+    printChecklist([Setup.checkOne("skills")])
+}
+
+/// `cond skills`: show which skill each role uses; `cond skills ROLE NAME` changes one; `--list` lists them all.
+func cmdSkills(_ args: [String]) throws {
+    let list = Skills.available()
+    if args.first == "--list" {
+        for s in list { print("  /\(pad(s.name, 30)) \(C.dim)\(s.source) · \(String(s.description.prefix(90)))\(C.reset)") }
+        return
+    }
+    if args.count >= 2 {
+        guard let r = SkillRole(rawValue: args[0]) else { die("unknown role \(args[0]): use dev, review, investigate or logs") }
+        try Skills.set(r, args[1])
+        print("\(C.green)●\(C.reset) \(r.title) now runs \(Skills.slash(r)). Next worker or job picks it up.")
+        return
+    }
+    if !args.isEmpty { die("usage: cond skills [dev|review|investigate|logs SKILL|default] [--list]") }
+    for r in SkillRole.allCases {
+        let n = Skills.chosen(r), found = Skills.find(n, in: list)
+        let mark = found != nil ? "\(C.green)✓\(C.reset)" : r.optional && n == r.defaultName ? "\(C.dim)–\(C.reset)" : "\(C.red)✗\(C.reset)"
+        print("  \(mark) \(pad(r.rawValue, 12)) /\(pad(n, 26)) \(C.dim)\(found?.source ?? "not installed")\(n == r.defaultName ? " · default" : "")\(C.reset)")
+    }
+    print("\n  Change one: cond skills <role> <skill>   ·   all your skills: cond skills --list")
 }

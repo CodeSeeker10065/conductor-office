@@ -175,7 +175,7 @@ public final class Store {
             INSERT INTO tickets(key, kind, title, repo, repos, recipe, priority, stage, note, started_at, updated_at, stage_since)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(key) DO UPDATE SET stage=excluded.stage, note=excluded.note, question=NULL, pid=NULL,
-              resume_next=0, resumes=0, rounds=0, priority=excluded.priority, updated_at=excluded.updated_at,
+              resume_next=0, resumes=0, rounds=0, archived=0, priority=excluded.priority, updated_at=excluded.updated_at,
               stage_since=excluded.stage_since, started_at=excluded.started_at,
               title=COALESCE(excluded.title, tickets.title), repo=COALESCE(excluded.repo, tickets.repo),
               repos=COALESCE(excluded.repos, tickets.repos)
@@ -191,9 +191,10 @@ public final class Store {
         try db.transaction {
             try db.run("""
             UPDATE tickets SET stage_since = CASE WHEN stage != ? THEN ? ELSE COALESCE(stage_since, ?) END,
-              stage=?, note=COALESCE(?, note), question=?, updated_at=? WHERE key=?
+              stage=?, note=COALESCE(?, note), question=?, updated_at=?,
+              archived = CASE WHEN ? IN ('done','failed','stalled','stopped') THEN archived ELSE 0 END WHERE key=?
             """, [.text(stage.rawValue), .real(now), .real(now), .text(stage.rawValue), .text(note), .text(question),
-                  .real(now), .text(key)])
+                  .real(now), .text(stage.rawValue), .text(key)])
             if let event { try append(key, event.kind, event.text) }
         }
     }
@@ -223,6 +224,15 @@ public final class Store {
                                               [.int(archived ? 1 : 0), .int(archived ? 1 : 0), .text(k)]) }
         }
         return n
+    }
+
+    /// Clear a finished, failed or stopped worker off its desk in the office: archived the same way
+    /// `cond inbox archive` files a job away (the row, report and PR link all stay). Re-running the ticket un-archives it.
+    @discardableResult
+    public func dismiss(_ key: String) throws -> Bool {
+        let n = try db.run("UPDATE tickets SET archived=1, unread=0 WHERE key=? AND stage IN ('done','failed','stalled','stopped')", [.text(key)])
+        if n > 0 { try append(key, "info", "Dismissed by you") }
+        return n > 0
     }
 
     public func delete(_ key: String) throws {

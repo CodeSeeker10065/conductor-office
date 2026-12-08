@@ -59,6 +59,7 @@ canvas.hand{cursor:pointer}
 .note.alert{background:color-mix(in srgb,var(--alert) 16%,var(--panel-2));border:1px solid color-mix(in srgb,var(--alert) 40%,transparent)}
 .note.wait{background:color-mix(in srgb,var(--wait) 10%,var(--panel-2))}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
+.acts .ask{align-self:center;font-weight:600}
 button{font:inherit;font-size:13px;color:var(--fg);background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
 button:hover{border-color:#4a5266}
 button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -458,6 +459,8 @@ header .sub{display:none}
 const LIVE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.conductor);
 const post = m => { try { window.webkit.messageHandlers.conductor.postMessage(m); } catch (e) { /* not in the app */ } };
 const RUNNING_RAW = ['queued', 'reading', 'planning', 'coding', 'building', 'review'];
+// Finished one way or another: the card offers Dismiss (clear the desk) instead of Stop.
+const ENDED_RAW = ['done', 'failed', 'stalled', 'stopped'];
 let liveCost = 0, liveFirst = true, hubInfo = null, liveNotes = [];
 /* Turntable: mirrors the Vinyl 33⅓ music player (the app pushes window.conductorVinyl). The mockup shows a demo record. */
 let vinyl = LIVE ? { running: false, playing: false, title: "", artist: "" } : { running: true, playing: true, title: "Night Shift", artist: "Demo Records" };
@@ -590,7 +593,7 @@ const POOL = [
   ['POS-61', 'Split bill rounding', 'pos-app'],
   ['SDK-98', 'eKYC retry banner', 'mobile-sdk'],
   ['APP-236', 'Profile photo crop', 'shop-app'],
-  ['PARTNER-147', 'Bulk SIM activation CSV', 'partner-portal'],
+  ['PARTNER-147', 'Bulk user import CSV', 'partner-portal'],
 ];
 
 /* ---------- state ---------- */
@@ -598,6 +601,8 @@ let tickets, nextId, shipped, shippedCards, tokens, prSeq, buildHolder, strokes,
 let speed = 1, limit = 3, tagsOn = true, lunch = false, offline = false;
 let calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let selected = null, hovered = null, anim = 0, particles = [];
+let stopAsk = null;                       // id of the worker whose card is asking "Stop KEY?"
+const gone = new Map();                   // key -> time until which the hub's snapshot may still list it (stopped/dismissed here)
 const BASE_TOKENS = 412000, BASE_COST = 3.10;
 
 const $ = s => document.querySelector(s);
@@ -1646,12 +1651,15 @@ function renderCard() {
       html = `<h2>Selected</h2><p class="empty">Click a worker or a ticket in the list below to see what it's doing. In the conductor's room: the coffee mug is your brief, the sticky notes under the window are your to-dos, the notebook on the side table is for free writing, the bookshelf holds every app release (vX.Y.Z+N tags on GitHub/GitLab; search which release has a ticket or feature), the wall calendar has today's meetings and the easel has your Jira (drag a ticket onto an idle desk to start a worker). The paper stack on the reviewer's desk holds reviewed PRs; click the reviewer to send any PR or MR link to /pr-review.</p>`;
     } else {
       const kind = STAGE_KIND[tk.stage];
-      sig = [tk.id, tk.stage, tk.note, tk.pr, tk.round].join('|');
+      if (stopAsk !== tk.id) stopAsk = null;
+      sig = [tk.id, tk.stage, tk.note, tk.pr, tk.round, tk.raw, stopAsk].join('|');
       let acts = '', liveCmd = '';
+      const ended = workerEnded(tk);
+      const endBtn = `<button type="button" data-act="end" title="${ended ? 'Clear it off its desk' : 'Stop this worker'} (x)">${ended ? 'Dismiss' : 'Stop'}</button>`;
       if (LIVE) {
         const running = RUNNING_RAW.includes(tk.raw);
         const waiting = tk.stage === 'needs' || (tk.stage === 'failed' && tk.raw !== 'stopped');
-        acts = (waiting ? `<button type="button" class="primary" data-act="discuss">${tk.stage === 'needs' ? 'Answer in chat' : 'Discuss in chat'}</button>` : '')
+        acts = (waiting ? `<button type="button" class="primary" data-act="discuss">${tk.stage === 'needs' ? 'Answer in chat' : 'Discuss in chat'}</button>` : '') + endBtn
           + `<button type="button"${waiting ? '' : ' class="primary"'} data-act="term">${running ? 'Watch live' : 'Open its session'}</button><button type="button" data-act="why">Timeline</button>`;
         if (tk.isJob && tk.raw === 'done') acts = `<button type="button" class="primary" data-act="report" data-key="${esc(tk.key)}">Open report</button>` + acts;
         if (tk.prUrl) acts += `<button type="button" data-act="pr">Open PR</button>`;
@@ -1659,7 +1667,7 @@ function renderCard() {
         const cmd = tk.raw === 'ba' ? `cond resume ${tk.key}` : (!running && tk.raw !== 'done') ? `cond answer ${tk.key} "…"` : '';
         if (cmd) liveCmd = `<p class="hint">${tk.raw === 'ba' ? 'When the BA replies, run:' : 'Or answer it in Terminal:'}</p><div class="cmdrow"><code class="cmd">${esc(cmd)}</code><button type="button" data-act="copy" data-text="${esc(cmd)}">Copy</button></div>`;
       } else {
-        acts = `<button type="button" class="primary" data-act="ask">Ask conductor</button>`;
+        acts = `<button type="button" class="primary" data-act="ask">Ask conductor</button>` + endBtn;
         if (tk.stage !== 'queued') acts += `<button type="button" data-act="term">Open its terminal</button>`;
         if (tk.stage === 'needs') acts += `<button type="button" class="demo" data-act="answer">Answer (demo)</button>`;
         if (tk.stage === 'failed') acts += `<button type="button" class="demo" data-act="retry">Retry (demo)</button>`;
@@ -1674,7 +1682,7 @@ function renderCard() {
           <div><dt>${tk.isJob ? 'Output' : 'Review'}</dt><dd>${tk.isJob ? (tk.recipe === 'review-pr' ? 'PR comment + report' : 'Report → inbox') : (tk.round ? 'round ' + tk.round : '—')}</dd></div>
         </dl>
         <p class="note ${kind}">${esc(tk.note)}</p>
-        <div class="acts">${acts}</div>
+        <div class="acts">${stopAsk === tk.id ? `<span class="ask">Stop ${esc(tk.key)}?</span><button type="button" class="primary" data-act="stopYes">Stop</button><button type="button" data-act="stopNo">Cancel</button>` : acts}</div>
         ${LIVE ? liveCmd : ((tk.stage === 'needs' || tk.stage === 'failed') ? '<p class="hint">Dashed buttons only exist in the mockup. In the app you answer in the conductor.</p>' : '')}`;
     }
   }
@@ -1783,6 +1791,39 @@ $('#floor').addEventListener('click', ev => {
   selected = Number(btn.dataset.id); floorSig = ''; renderCard(); renderFloor();
   const r = btn.getBoundingClientRect(); placeCard(r.left - 8 - ($('#cardWin').offsetWidth || 360) - 18, r.top);
 });
+/* Stop / Dismiss on the worker card (also the x key). Stop asks first, then runs `cond stop KEY`. Dismiss files a
+   finished, failed or stopped worker away (archived like `cond inbox archive`; report and PR are kept) at once. */
+function workerEnded(tk) { return LIVE ? ENDED_RAW.includes(tk.raw) : tk.stage === 'failed'; }
+function endWorker(tk) {
+  if (!tk) return;
+  if (workerEnded(tk)) { finishWorker(tk, false); return; }
+  stopAsk = tk.id; cardSig = ''; renderCard();
+  document.querySelector('#card [data-act="stopYes"]')?.focus({ preventScroll: true });
+}
+function finishWorker(tk, stop) {
+  stopAsk = null;
+  if (LIVE) {
+    post({ act: stop ? 'stop' : 'dismiss', key: tk.key });
+    gone.set(tk.key, Date.now() + 15000);
+    // A finished job's report leaves the inbox for the archive straight away, as it does from the inbox itself.
+    if (!stop && tk.isJob && tk.raw === 'done') {
+      const r = inbox.find(x => x.key === tk.key);
+      if (r) { inbox = inbox.filter(x => x !== r); ibArchived.push({ ...r, read: true }); ibHold = Date.now() + 2500; }
+    }
+  }
+  const i = tickets.indexOf(tk);
+  if (i >= 0) tickets.splice(i, 1);
+  relayoutBench();
+  selected = null; cardSig = ''; floorSig = ''; renderCard(); renderFloor();
+  toast(stop ? `Stopping ${tk.key}…` : `Dismissed ${tk.key}.`);
+}
+document.addEventListener('keydown', ev => {
+  if (typeof selected !== 'number' || $('#cardWin').hidden || pop === 'inbox' || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.target.closest && ev.target.closest('textarea, input, select, #chatBox')) return;
+  const tk = byId(selected); if (!tk) return;
+  if (ev.key === 'x' || ev.key === 'X') { ev.preventDefault(); if (stopAsk === tk.id) finishWorker(tk, true); else endWorker(tk); }
+  else if (ev.key === 'Escape' && stopAsk === tk.id) { ev.stopImmediatePropagation(); stopAsk = null; cardSig = ''; renderCard(); }
+}, true);
 $('#card').addEventListener('click', ev => {
   const lk = ev.target.closest('[data-url]');
   if (lk) { openUrl(lk.dataset.url); return; }
@@ -1796,6 +1837,9 @@ $('#card').addEventListener('click', ev => {
     toast('The technician is packing up.'); cardSig = ''; return;
   }
   const tk = typeof selected === 'number' ? byId(selected) : null;
+  if (act === 'end') { endWorker(tk); return; }
+  if (act === 'stopYes') { if (tk) finishWorker(tk, true); return; }
+  if (act === 'stopNo') { stopAsk = null; cardSig = ''; renderCard(); return; }
   if (LIVE) {
     if (act === 'term' && tk) post({ act: RUNNING_RAW.includes(tk.raw) ? 'watch' : 'open', key: tk.key });
     if (act === 'why' && tk) post({ act: 'why', key: tk.key });
@@ -2505,9 +2549,10 @@ let setupData = LIVE ? null : { jira: { site: '', email: '' }, items: [
   { id: 'jira', title: 'Jira', ok: false, detail: 'Not connected yet: your site, email and an API token.', fix: '' },
   { id: 'workersJira', title: "Workers' Jira login", ok: false, detail: 'One-time login. In the Terminal that opens, type /mcp, choose jira, then Authenticate.', fix: 'claude --strict-mcp-config --mcp-config ~/.conductor/workers.mcp.json' },
   { id: 'repos', title: 'Your repos', ok: false, detail: "No repos yet. Find them so workers know where each Jira project's code lives.", fix: '' },
+  { id: 'skills', title: 'Skills', ok: true, detail: 'Ticket work /dev · PR review /pr-review · Investigate /investigate · Log search: none. Choose any skill of yours for each.', fix: '' },
   { id: 'hub', title: 'Hub', ok: true, detail: 'Running: it starts workers and picks up queued tickets', fix: '' },
 ] };
-let setupForm = null, setupScan = null, setupAutoShown = false;
+let setupForm = null, setupScan = null, setupSkills = null, setupAutoShown = false;
 function setupMissing() { return setupData ? setupData.items.filter(i => !i.ok && !i.checking).length : 0; }
 function setupActions(it) {
   if (it.checking) return '';
@@ -2521,6 +2566,18 @@ function setupActions(it) {
       <p class="err" id="setupJiraErr" hidden></p>
       <div class="acts"><button type="submit" id="setupJiraGo">Connect</button><button type="button" class="mini" data-setup="jiraCancel">Cancel</button></div>
       <span class="det">Saved on this Mac only (~/.conductor/jira.json, readable only by you).</span></form>`;
+  }
+  if (it.id === 'skills') {
+    if (setupForm !== 'skills') return `<div class="acts"><button type="button" class="mini" data-setup="skillsForm">${it.ok ? 'Change' : 'Choose skills'}</button></div>`;
+    if (!setupSkills) return '<span class="det">Looking up your skills…</span>';
+    const opts = setupSkills.skills.map(x => `<option value="${esc(x.name)}">${esc(x.source + (x.desc ? ' · ' + x.desc.slice(0, 80) : ''))}</option>`).join('');
+    let h = `<form id="setupSkills"><datalist id="skillList">${opts}</datalist>`;
+    for (const r of setupSkills.roles) {
+      h += `<label><span><b>${esc(r.title)}</b> · ${esc(r.help)}</span><input name="${esc(r.id)}" type="text" list="skillList" value="${esc(r.chosen)}" placeholder="${esc(r.def)} (bundled)" autocomplete="off" spellcheck="false"></label>`;
+    }
+    return h + `<p class="err" id="setupSkillsErr" hidden></p>
+      <div class="acts"><button type="submit" id="setupSkillsGo">Save</button><button type="button" class="mini" data-setup="skillsCancel">Cancel</button></div>
+      <span class="det">Pick from your ${setupSkills.skills.length} skills (~/.claude/skills and plugins) or type a name. Empty = the bundled one.</span></form>`;
   }
   if (it.id === 'repos') {
     const busy = setupScan && setupScan.busy;
@@ -2548,7 +2605,7 @@ function renderSetup() {
   const btn = document.querySelector('.tools [data-win="setupWin"]'); if (btn) btn.classList.toggle('due', setupMissing() > 0);
   // Keep what's typed in the Jira form across re-renders (a check finishing mid-typing).
   const kept = {}, focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.name : null;
-  el.querySelectorAll('#setupJira input').forEach(i => { kept[i.name] = i.value; });
+  el.querySelectorAll('#setupJira input, #setupSkills input').forEach(i => { kept[i.name] = i.value; });
   if (!setupData) { el.innerHTML = '<p class="lead">Checking…</p>'; return; }
   const n = setupMissing();
   let h = `<p class="lead">${n ? `${n} thing${n === 1 ? '' : 's'} to sort out before workers can pick up tickets. Fix them in any order; each one is checked again after.` : 'All set: workers have everything they need.'}</p><ol class="setup">`;
@@ -2557,7 +2614,7 @@ function renderSetup() {
     h += `<li class="${cls}"><span class="st">${it.checking ? '…' : it.ok ? '✓' : '✗'}</span><div><b>${esc(it.title)}</b><span class="det">${esc(it.detail)}</span>${setupActions(it)}</div></li>`;
   }
   el.innerHTML = h + '</ol><div class="acts" style="margin-top:12px"><button type="button" class="mini" data-setup="check">Check again</button></div>';
-  el.querySelectorAll('#setupJira input').forEach(i => { if (kept[i.name] != null) i.value = kept[i.name]; if (i.name === focus) i.focus({ preventScroll: true }); });
+  el.querySelectorAll('#setupJira input, #setupSkills input').forEach(i => { if (kept[i.name] != null) i.value = kept[i.name]; if (i.name === focus) i.focus({ preventScroll: true }); });
 }
 function setupCheck() {
   if (!LIVE) { toast('In the app, this runs every check again.'); return; }
@@ -2584,6 +2641,13 @@ window.conductorSetupPicked = x => {
   setupScan.unmatched = setupScan.unmatched.filter(k => k !== x.project);
   renderSetup();
 };
+window.conductorSetupSkills = d => { setupSkills = d; renderSetup(); };
+window.conductorSetupSkillsSaved = r => {
+  if (r.ok) { setupForm = null; setupSkills = null; toast('Skills saved. The next worker or job uses them.'); if (!LIVE) renderSetup(); return; }
+  const e = $('#setupSkillsErr'), go = $('#setupSkillsGo');
+  if (e) { e.textContent = r.error || 'Couldn\'t save.'; e.hidden = false; }
+  if (go) { go.disabled = false; go.textContent = 'Save'; }
+};
 window.conductorSetupSaved = n => { setupScan = null; toast(`Saved ${n} repo${n === 1 ? '' : 's'}.`); setupCheck(); };
 $('#setup').addEventListener('click', ev => {
   const b = ev.target.closest('[data-setup]'); if (!b) return;
@@ -2591,6 +2655,13 @@ $('#setup').addEventListener('click', ev => {
   if (a === 'check') setupCheck();
   else if (a === 'jiraForm') { setupForm = 'jira'; renderSetup(); $('#setupJira input')?.focus({ preventScroll: true }); }
   else if (a === 'jiraCancel') { setupForm = null; renderSetup(); }
+  else if (a === 'skillsForm') {
+    setupForm = 'skills'; setupSkills = null; renderSetup();
+    if (LIVE) post({ act: 'setupSkills' });
+    else window.conductorSetupSkills({ skills: [{ name: 'dev', source: 'yours', desc: 'Jira ticket to PR' }, { name: 'ship-ticket', source: 'yours', desc: "A teammate's own ticket skill" }, { name: 'pr-review', source: 'yours', desc: 'Reviews a PR' }, { name: 'investigate', source: 'yours', desc: 'Read-only research' }],
+      roles: [{ id: 'dev', title: 'Ticket work', help: 'Runs as /<skill> KEY on a Jira ticket.', chosen: 'dev', def: 'dev' }, { id: 'review', title: 'PR review', help: 'Runs as /<skill> <PR link> and posts one review comment.', chosen: 'pr-review', def: 'pr-review' }, { id: 'investigate', title: 'Investigate', help: 'Runs as /<skill> <question>, read-only.', chosen: 'investigate', def: 'investigate' }, { id: 'logs', title: 'Log search', help: 'Optional. Used for log-search jobs.', chosen: 'search-aws-logs', def: 'search-aws-logs' }] });
+  }
+  else if (a === 'skillsCancel') { setupForm = null; setupSkills = null; renderSetup(); }
   else if (a === 'token') { if (LIVE) post({ act: 'url', url: TOKEN_PAGE }); else window.open(TOKEN_PAGE, '_blank'); }
   else if (a === 'login') { if (LIVE) post({ act: 'setupLogin', id: b.dataset.id }); else toast('In the app, this opens Terminal on the login.'); }
   else if (a === 'scan') {
@@ -2609,6 +2680,15 @@ $('#setup').addEventListener('input', ev => {
   else if (t.dataset.rb != null) setupScan.list[+t.dataset.rb].targetBranch = t.value.trim();
 });
 $('#setup').addEventListener('submit', ev => {
+  if (ev.target.id === 'setupSkills') {
+    ev.preventDefault();
+    const f = new FormData(ev.target), go = $('#setupSkillsGo'), e = $('#setupSkillsErr'), picks = {};
+    for (const r of setupSkills.roles) picks[r.id] = String(f.get(r.id) || '').trim();
+    if (e) e.hidden = true;
+    if (go) { go.disabled = true; go.textContent = 'Saving…'; }
+    if (LIVE) post({ act: 'setupSaveSkills', skills: picks }); else setTimeout(() => window.conductorSetupSkillsSaved({ ok: true }), 300);
+    return;
+  }
   if (ev.target.id !== 'setupJira') return;
   ev.preventDefault();
   const f = new FormData(ev.target), go = $('#setupJiraGo'), e = $('#setupJiraErr');
@@ -3086,7 +3166,10 @@ function applyLive(snap) {
   deskData.prs = snap.prs || [];
   shippedCards = deskData.prs.slice(-12).map((p, i) => HUES[i % HUES.length]);
   const seen = new Set();
+  const listed = new Set(snap.tickets.map(d => d.key));
+  for (const [k, until] of gone) if (!listed.has(k) || Date.now() > until) gone.delete(k);
   for (const d of snap.tickets) {
+    if (gone.has(d.key)) continue;
     seen.add(d.key);
     const want = LIVE_STAGE[d.stage] || 'needs';
     let tk = tickets.find(t => t.key === d.key && t.stage !== 'leaving');

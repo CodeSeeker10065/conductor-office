@@ -82,7 +82,7 @@ final class Supervisor {
         tracker.jiraSeen = resumeSid != nil
     }
 
-    /// Arguments for `claude -p`. Tickets run the /dev skill in auto permission mode; jobs are read-only allowlists.
+    /// Arguments for `claude -p`. Tickets run the chosen ticket skill (/dev by default) in auto permission mode; jobs are read-only allowlists.
     private func claudeArgs() throws -> (args: [String], cwd: URL) {
         let lean = store.get(.leanMcp) == "on" && FileManager.default.fileExists(atPath: Paths.workersMcp.path)
         if isJob, let t = ticket, let recipe = Recipe.all[t.recipe ?? ""] {
@@ -92,6 +92,7 @@ final class Supervisor {
                 ? recipe.prompt.replacingOccurrences(of: "{input_file}", with: Paths.jobInput(key).path)
                     .replacingOccurrences(of: "{input_short}", with: short)
                     .replacingOccurrences(of: "{pr_args}", with: Recipe.prArgs(input))
+                    .replacingOccurrences(of: "{skill}", with: recipe.skill.map { r in r == .logs ? Skills.chosen(r) : Skills.slash(r) } ?? "")
                 : prompt
             try (recipe.overlay ?? Recipe.jobOverlay).replacingOccurrences(of: "{key}", with: key)
                 .write(to: Paths.context(key), atomically: true, encoding: .utf8)
@@ -99,7 +100,8 @@ final class Supervisor {
                      "--append-system-prompt-file", Paths.context(key).path]
             if lean && !recipe.fullMcp { a += ["--strict-mcp-config", "--mcp-config", Paths.workersMcp.path] }
             if let sid = resumeSid { a += ["--resume", sid] }
-            var allow = recipe.allow
+            // The chosen log-search skill brings its own query scripts.
+            var allow = recipe.allow + (recipe.skill == .logs ? Skills.scriptAllows(.logs) : [])
             // /pr-review --jira posts a short summary on the ticket; only then may the worker comment on Jira.
             let jiraComment = recipe.name == "review-pr" && input.contains("--jira")
             if jiraComment { allow.append(Recipe.jiraCommentTool) }
