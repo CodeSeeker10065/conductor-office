@@ -7,6 +7,7 @@ Background Jira → PR workers, one chat to manage them, and a pixel office to w
 - [Claude Code](https://claude.com/claude-code), logged in
 - `gh` (GitHub) and/or `glab` (GitLab), logged in to where your repos live
 - A Jira Cloud site you can use with an API token
+- Optional: [Vinyl 33⅓](https://github.com/CodeSeeker10065/vinyl33), the music player the office turntable plays along with (clicking the turntable opens that page if it isn't installed)
 
 ## Set up (new teammate)
 1. Clone this repo, then run `./scripts/build-app.sh` from Terminal. It builds and installs the app and
@@ -20,6 +21,7 @@ Background Jira → PR workers, one chat to manage them, and a pixel office to w
    | Jira | Type your site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens). The site's cloudId is looked up for you |
    | Workers' Jira login | **Log in for workers** opens Claude Code; type `/mcp`, choose `jira`, then Authenticate (once) |
    | Your repos | **Find my repos** looks through your code folders and suggests which repo belongs to which Jira project, from the ticket keys in its branches and commits. Untick any wrong guesses, check the PR target branch, then Save. **Add a folder…** for anything it missed |
+   | Skills | Already set to the bundled skills. **Change** lets you pick your own skill for each job (see below) |
    | Hub | Starts by itself; **Start the hub** if it stopped |
 
    Each item is checked again when you come back from Terminal. The same walkthrough runs in Terminal
@@ -47,11 +49,32 @@ Workers run Claude Code skills. The build installs the ones in `skills/` and `ag
 | `jira-bug-report`, `jira-task-template`, `jira-user-story` | ticket formats used when a ticket is created |
 | `jira-analyst` (agent) | turns a ticket into a structured brief |
 
-A skill or agent you already have with the same name is kept. Run
+**Use your own skills.** Workers don't have to use the bundled ones: pick any skill you have
+(in `~/.claude/skills` or from a plugin) for each job in **Setup → Skills**, or in Terminal:
+
+```
+cond skills                       # what each job uses now
+cond skills --list                # every skill you have
+cond skills dev ship-ticket       # ticket work runs /ship-ticket KEY
+cond skills review my-pr-review   # PR reviews run /my-pr-review <link> [KEY] [--dry-run] [--jira]
+cond skills investigate default   # back to the bundled one
+```
+
+| Job | Your skill gets | Default |
+|---|---|---|
+| `dev` | `/<skill> KEY`: a Jira ticket to take to a PR | `dev` |
+| `review` | `/<skill> <PR link> [KEY] [--dry-run] [--jira]`; it posts one comment | `pr-review` |
+| `investigate` | `/<skill> <question>`, read-only | `investigate` |
+| `logs` | the log-search request; scripts in the skill's folder may run | `search-aws-logs` (optional) |
+
+Conductor adds its own unattended rules on top (no questions mid-run, never merge, end with an
+`AUTO-RESULT:` line), so any skill works without changes. Choices are saved in `~/.conductor/workspace.json`.
+
+A bundled skill you already have with the same name is kept. Run
 `CONDUCTOR_SKILLS=overwrite ./scripts/build-app.sh` to replace them. Edit the installed copies to
 fit your team: commit format, branch names, build commands. A repo's own `CLAUDE.md` rules
-(build commands, conventions) are followed too. Log search is optional: workers only use it when you
-install your own log-search skill or `log-investigator` agent.
+(build commands, conventions) are followed too. Log search is optional: log jobs only work once you have a log-search skill and choose it
+(`cond skills logs <name>`).
 
 ## Install / update
 ```

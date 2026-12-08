@@ -35,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>com.tohjingwei.conductor-office</string>
+  <key>CFBundleIdentifier</key><string>com.conductoroffice.app</string>
   <key>CFBundleName</key><string>Conductor Office</string>
   <key>CFBundleDisplayName</key><string>Conductor Office</string>
   <key>CFBundleExecutable</key><string>ConductorOffice</string>
@@ -122,14 +122,14 @@ chmod +x "$HOME/.local/bin/conductor"
 
 # Hub daemon under launchd (starts at login, restarts if it dies). It inherits this shell's environment.
 "$COND" _saveenv
-PLIST="$HOME/Library/LaunchAgents/com.tohjingwei.conductor.plist"
+PLIST="$HOME/Library/LaunchAgents/com.conductoroffice.hub.plist"
 mkdir -p "$HOME/Library/LaunchAgents"
 cat > "$PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.tohjingwei.conductor</string>
+  <key>Label</key><string>com.conductoroffice.hub</string>
   <key>ProgramArguments</key><array><string>$COND</string><string>daemon</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -139,9 +139,15 @@ cat > "$PLIST" <<PLIST
 </dict>
 </plist>
 PLIST
-launchctl bootout "gui/$(id -u)/com.tohjingwei.conductor" 2>/dev/null || true
+# Older builds used another launchd label: stop and remove any other agent that runs this hub, so only one hub runs.
+for old in "$HOME"/Library/LaunchAgents/*.plist; do
+  [[ "$old" != "$PLIST" ]] && grep -q "<string>$COND</string><string>daemon</string>" "$old" 2>/dev/null || continue
+  launchctl bootout "gui/$(id -u)" "$old" 2>/dev/null || true
+  rm -f "$old" && echo "  removed old hub agent $(basename "$old")"
+done
+launchctl bootout "gui/$(id -u)/com.conductoroffice.hub" 2>/dev/null || true
 rm -f "$HOME/.conductor/daemon.pid"
-launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "  hub daemon (launchd com.tohjingwei.conductor)"
+launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "  hub daemon (launchd com.conductoroffice.hub)"
 echo "  $HOME/.local/bin/conductor (chat launcher)"
 
 # Claude Code hook (global): any edit to this checkout or to ~/.conductor config sends the technician into the office.
@@ -162,6 +168,13 @@ if not any(h.get('command') == cmd for e in post for h in e.get('hooks', [])):
     print("  technician hook (PostToolUse in ~/.claude/settings.json)")
 PYHOOK
 "$COND" maint touch build-app.sh --what "Installed · hub restarted" >/dev/null 2>&1 || true
+
+# A running office keeps the old binary (its chat panel builds the conductor's claude command), so relaunch it.
+if pgrep -xq ConductorOffice; then
+  osascript -e 'quit app id "com.conductoroffice.app"' >/dev/null 2>&1 || pkill -x ConductorOffice
+  for _ in {1..20}; do pgrep -xq ConductorOffice || break; sleep 0.25; done
+  open "$APP" && echo "  office relaunched with the new build"
+fi
 
 echo "Installed:"
 echo "  $APP"

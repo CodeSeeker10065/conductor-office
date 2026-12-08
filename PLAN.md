@@ -2,7 +2,7 @@
 
 ## Status (2026-11-26)
 Built and installed (`scripts/build-app.sh`):
-- **Hub daemon** (`cond daemon`, launchd `com.tohjingwei.conductor`): queue + dispatch (concurrency 2, +1 job slot),
+- **Hub daemon** (`cond daemon`, launchd `com.conductoroffice.hub`): queue + dispatch (concurrency 2, +1 job slot),
   review-WIP limit, reaper (resumes a vanished worker once, then marks it stalled), usage-limit pause + auto-resume,
   BA-reply auto-resume (Jira comments), per-ticket caps (rounds / cost), optional auto pickup from Jira (**off**).
 - **Workers**: headless `claude -p /dev`, slim MCP (Jira only), unattended overlay, stage inferred from tool calls.

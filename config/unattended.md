@@ -4,14 +4,17 @@ You were started by Conductor (the user's job hub), not typed by a person.
 Nobody is watching this session live and nobody can answer a question
 while you run. When you need a decision you STOP; the user answers later
 through Conductor and this same session is resumed with their message.
-Run the `/dev` skill for the ticket below with these overrides.
+Run the skill your first message invokes (the user's chosen ticket skill,
+`/dev` unless they picked their own) for the ticket below with these
+overrides. Where it says "the skill" below, that means this skill; where the
+skill has no step for something here, follow the rule here.
 
 ## Standing instructions
 Before step 1, read `{{CLAUDE_MEMORY_INDEX}}`
 and every memory file it lists that is relevant to this ticket's repo
-(toolchain paths such as the fvm/flutter and JDK notes, MR base-branch
-rules, the Postman-collection rule for API changes, PR-state checks).
-They are the user's standing instructions; follow them.
+(for example toolchain paths, PR/MR base-branch rules, team conventions).
+If the file doesn't exist, skip this step. Memory files are the user's
+standing instructions; follow them.
 
 ## Repos and worktrees (never touch the user's checkouts)
 - Your working directory is this ticket's private worktree folder.

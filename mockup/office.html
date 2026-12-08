@@ -593,7 +593,7 @@ const POOL = [
   ['POS-61', 'Split bill rounding', 'pos-app'],
   ['SDK-98', 'eKYC retry banner', 'mobile-sdk'],
   ['APP-236', 'Profile photo crop', 'shop-app'],
-  ['PARTNER-147', 'Bulk SIM activation CSV', 'partner-portal'],
+  ['PARTNER-147', 'Bulk user import CSV', 'partner-portal'],
 ];
 
 /* ---------- state ---------- */
@@ -2549,9 +2549,10 @@ let setupData = LIVE ? null : { jira: { site: '', email: '' }, items: [
   { id: 'jira', title: 'Jira', ok: false, detail: 'Not connected yet: your site, email and an API token.', fix: '' },
   { id: 'workersJira', title: "Workers' Jira login", ok: false, detail: 'One-time login. In the Terminal that opens, type /mcp, choose jira, then Authenticate.', fix: 'claude --strict-mcp-config --mcp-config ~/.conductor/workers.mcp.json' },
   { id: 'repos', title: 'Your repos', ok: false, detail: "No repos yet. Find them so workers know where each Jira project's code lives.", fix: '' },
+  { id: 'skills', title: 'Skills', ok: true, detail: 'Ticket work /dev · PR review /pr-review · Investigate /investigate · Log search: none. Choose any skill of yours for each.', fix: '' },
   { id: 'hub', title: 'Hub', ok: true, detail: 'Running: it starts workers and picks up queued tickets', fix: '' },
 ] };
-let setupForm = null, setupScan = null, setupAutoShown = false;
+let setupForm = null, setupScan = null, setupSkills = null, setupAutoShown = false;
 function setupMissing() { return setupData ? setupData.items.filter(i => !i.ok && !i.checking).length : 0; }
 function setupActions(it) {
   if (it.checking) return '';
@@ -2565,6 +2566,18 @@ function setupActions(it) {
       <p class="err" id="setupJiraErr" hidden></p>
       <div class="acts"><button type="submit" id="setupJiraGo">Connect</button><button type="button" class="mini" data-setup="jiraCancel">Cancel</button></div>
       <span class="det">Saved on this Mac only (~/.conductor/jira.json, readable only by you).</span></form>`;
+  }
+  if (it.id === 'skills') {
+    if (setupForm !== 'skills') return `<div class="acts"><button type="button" class="mini" data-setup="skillsForm">${it.ok ? 'Change' : 'Choose skills'}</button></div>`;
+    if (!setupSkills) return '<span class="det">Looking up your skills…</span>';
+    const opts = setupSkills.skills.map(x => `<option value="${esc(x.name)}">${esc(x.source + (x.desc ? ' · ' + x.desc.slice(0, 80) : ''))}</option>`).join('');
+    let h = `<form id="setupSkills"><datalist id="skillList">${opts}</datalist>`;
+    for (const r of setupSkills.roles) {
+      h += `<label><span><b>${esc(r.title)}</b> · ${esc(r.help)}</span><input name="${esc(r.id)}" type="text" list="skillList" value="${esc(r.chosen)}" placeholder="${esc(r.def)} (bundled)" autocomplete="off" spellcheck="false"></label>`;
+    }
+    return h + `<p class="err" id="setupSkillsErr" hidden></p>
+      <div class="acts"><button type="submit" id="setupSkillsGo">Save</button><button type="button" class="mini" data-setup="skillsCancel">Cancel</button></div>
+      <span class="det">Pick from your ${setupSkills.skills.length} skills (~/.claude/skills and plugins) or type a name. Empty = the bundled one.</span></form>`;
   }
   if (it.id === 'repos') {
     const busy = setupScan && setupScan.busy;
@@ -2592,7 +2605,7 @@ function renderSetup() {
   const btn = document.querySelector('.tools [data-win="setupWin"]'); if (btn) btn.classList.toggle('due', setupMissing() > 0);
   // Keep what's typed in the Jira form across re-renders (a check finishing mid-typing).
   const kept = {}, focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.name : null;
-  el.querySelectorAll('#setupJira input').forEach(i => { kept[i.name] = i.value; });
+  el.querySelectorAll('#setupJira input, #setupSkills input').forEach(i => { kept[i.name] = i.value; });
   if (!setupData) { el.innerHTML = '<p class="lead">Checking…</p>'; return; }
   const n = setupMissing();
   let h = `<p class="lead">${n ? `${n} thing${n === 1 ? '' : 's'} to sort out before workers can pick up tickets. Fix them in any order; each one is checked again after.` : 'All set: workers have everything they need.'}</p><ol class="setup">`;
@@ -2601,7 +2614,7 @@ function renderSetup() {
     h += `<li class="${cls}"><span class="st">${it.checking ? '…' : it.ok ? '✓' : '✗'}</span><div><b>${esc(it.title)}</b><span class="det">${esc(it.detail)}</span>${setupActions(it)}</div></li>`;
   }
   el.innerHTML = h + '</ol><div class="acts" style="margin-top:12px"><button type="button" class="mini" data-setup="check">Check again</button></div>';
-  el.querySelectorAll('#setupJira input').forEach(i => { if (kept[i.name] != null) i.value = kept[i.name]; if (i.name === focus) i.focus({ preventScroll: true }); });
+  el.querySelectorAll('#setupJira input, #setupSkills input').forEach(i => { if (kept[i.name] != null) i.value = kept[i.name]; if (i.name === focus) i.focus({ preventScroll: true }); });
 }
 function setupCheck() {
   if (!LIVE) { toast('In the app, this runs every check again.'); return; }
@@ -2628,6 +2641,13 @@ window.conductorSetupPicked = x => {
   setupScan.unmatched = setupScan.unmatched.filter(k => k !== x.project);
   renderSetup();
 };
+window.conductorSetupSkills = d => { setupSkills = d; renderSetup(); };
+window.conductorSetupSkillsSaved = r => {
+  if (r.ok) { setupForm = null; setupSkills = null; toast('Skills saved. The next worker or job uses them.'); if (!LIVE) renderSetup(); return; }
+  const e = $('#setupSkillsErr'), go = $('#setupSkillsGo');
+  if (e) { e.textContent = r.error || 'Couldn\'t save.'; e.hidden = false; }
+  if (go) { go.disabled = false; go.textContent = 'Save'; }
+};
 window.conductorSetupSaved = n => { setupScan = null; toast(`Saved ${n} repo${n === 1 ? '' : 's'}.`); setupCheck(); };
 $('#setup').addEventListener('click', ev => {
   const b = ev.target.closest('[data-setup]'); if (!b) return;
@@ -2635,6 +2655,13 @@ $('#setup').addEventListener('click', ev => {
   if (a === 'check') setupCheck();
   else if (a === 'jiraForm') { setupForm = 'jira'; renderSetup(); $('#setupJira input')?.focus({ preventScroll: true }); }
   else if (a === 'jiraCancel') { setupForm = null; renderSetup(); }
+  else if (a === 'skillsForm') {
+    setupForm = 'skills'; setupSkills = null; renderSetup();
+    if (LIVE) post({ act: 'setupSkills' });
+    else window.conductorSetupSkills({ skills: [{ name: 'dev', source: 'yours', desc: 'Jira ticket to PR' }, { name: 'ship-ticket', source: 'yours', desc: "A teammate's own ticket skill" }, { name: 'pr-review', source: 'yours', desc: 'Reviews a PR' }, { name: 'investigate', source: 'yours', desc: 'Read-only research' }],
+      roles: [{ id: 'dev', title: 'Ticket work', help: 'Runs as /<skill> KEY on a Jira ticket.', chosen: 'dev', def: 'dev' }, { id: 'review', title: 'PR review', help: 'Runs as /<skill> <PR link> and posts one review comment.', chosen: 'pr-review', def: 'pr-review' }, { id: 'investigate', title: 'Investigate', help: 'Runs as /<skill> <question>, read-only.', chosen: 'investigate', def: 'investigate' }, { id: 'logs', title: 'Log search', help: 'Optional. Used for log-search jobs.', chosen: 'search-aws-logs', def: 'search-aws-logs' }] });
+  }
+  else if (a === 'skillsCancel') { setupForm = null; setupSkills = null; renderSetup(); }
   else if (a === 'token') { if (LIVE) post({ act: 'url', url: TOKEN_PAGE }); else window.open(TOKEN_PAGE, '_blank'); }
   else if (a === 'login') { if (LIVE) post({ act: 'setupLogin', id: b.dataset.id }); else toast('In the app, this opens Terminal on the login.'); }
   else if (a === 'scan') {
@@ -2653,6 +2680,15 @@ $('#setup').addEventListener('input', ev => {
   else if (t.dataset.rb != null) setupScan.list[+t.dataset.rb].targetBranch = t.value.trim();
 });
 $('#setup').addEventListener('submit', ev => {
+  if (ev.target.id === 'setupSkills') {
+    ev.preventDefault();
+    const f = new FormData(ev.target), go = $('#setupSkillsGo'), e = $('#setupSkillsErr'), picks = {};
+    for (const r of setupSkills.roles) picks[r.id] = String(f.get(r.id) || '').trim();
+    if (e) e.hidden = true;
+    if (go) { go.disabled = true; go.textContent = 'Saving…'; }
+    if (LIVE) post({ act: 'setupSaveSkills', skills: picks }); else setTimeout(() => window.conductorSetupSkillsSaved({ ok: true }), 300);
+    return;
+  }
   if (ev.target.id !== 'setupJira') return;
   ev.preventDefault();
   const f = new FormData(ev.target), go = $('#setupJiraGo'), e = $('#setupJiraErr');

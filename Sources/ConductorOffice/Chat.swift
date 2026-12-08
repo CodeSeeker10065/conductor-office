@@ -39,6 +39,27 @@ final class ConductorChat {
     static func exists(_ id: String) -> Bool { FileManager.default.fileExists(atPath: file(id).path) }
     static func newId() -> String { UUID().uuidString.lowercased() }
 
+    /// Prepended (once) to the next message of a chat whose last turn predates the current conductor.md: an old
+    /// chat otherwise trusts its own earlier replies ("I can't create tickets") over the updated prompt.
+    /// `history` strips it so the page shows only what the user typed.
+    static let updateNote = """
+    <conductor-update>Your instructions (the system prompt) changed since your last reply in this chat. Where your \
+    earlier replies here conflict with them, those replies are out of date: do not repeat an earlier "I can't" — \
+    re-check the current instructions and tools, and try. Then answer the message below.</conductor-update>
+
+
+    """
+
+    /// True when resuming a chat whose transcript was last written before conductor.md was (re)installed.
+    static func promptChangedSince(_ id: String, resume: Bool) -> Bool {
+        guard resume else { return false }
+        let fm = FileManager.default
+        func mtime(_ path: String) -> Date? { (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date }
+        guard let prompt = mtime(Paths.root.appendingPathComponent("conductor.md").path),
+              let chat = mtime(file(id).path) else { return false }
+        return prompt > chat
+    }
+
     /// Send `text` in `thread`; a missing/unknown thread starts a new conversation. `nonce` is echoed back in the
     /// "start" event so the page can adopt the id of a thread it just created.
     func send(_ text: String, thread: String?, nonce: String?) {
@@ -50,7 +71,7 @@ final class ConductorChat {
         let resume = Self.exists(id)
         if !resume { pendingTitles[id] = Self.titleFrom(text) }
 
-        var args = ["claude", "-p", text]
+        var args = ["claude", "-p", Self.promptChangedSince(id, resume: resume) ? Self.updateNote + text : text]
         args += resume ? ["--resume", id] : ["--session-id", id]
         args += ["--output-format", "stream-json", "--verbose",
                  "--append-system-prompt-file", Paths.root.appendingPathComponent("conductor.md").path,
@@ -338,7 +359,10 @@ final class ConductorChat {
             else if let arr = message["content"] as? [[String: Any]] {
                 parts = arr.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
             }
-            let body = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            var body = parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if type == "user", body.hasPrefix("<conductor-update>"), let end = body.range(of: "</conductor-update>") {
+                body = String(body[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             guard !body.isEmpty, type == "user" || type == "assistant" else { continue }
             if type == "user", body.hasPrefix("<") { continue }   // command / caveat wrappers
             let role = type == "user" ? "you" : "conductor"

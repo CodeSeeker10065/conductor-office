@@ -37,7 +37,8 @@ public struct JiraConfig: Codable {
     }
 }
 
-/// Jira REST calls. Everything here reads, except `addLabel` (used only when the claimLabel setting is on).
+/// Jira REST calls. Everything here reads, except `addLabel` (used only when the claimLabel setting is on) and the
+/// ticket-creation calls behind `cond new` (create, move to To Do, link), which run only when the user asked for a ticket.
 public enum Jira {
     public static let defaultJQL = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
 
@@ -147,5 +148,120 @@ public enum Jira {
                 "url": cfg.site + "/browse/" + key,
             ]
         }
+    }
+    // MARK: - Creating a ticket (`cond new`)
+
+    /// Creates an issue assigned to the signed-in user; returns its key. `description` is light Markdown.
+    public static func createIssue(_ cfg: JiraConfig, project: String, type: String, summary: String,
+                                   description: String, priority: String?, labels: [String] = []) throws -> String {
+        var fields: [String: Any] = [
+            "project": ["key": project], "issuetype": ["name": type], "summary": summary,
+            "description": markdownToADF(description), "assignee": ["accountId": try myAccountId(cfg)],
+        ]
+        if let priority, !priority.isEmpty { fields["priority"] = ["name": priority] }
+        if !labels.isEmpty { fields["labels"] = labels }
+        let data = try request(cfg, "POST", "/rest/api/3/issue", body: ["fields": fields])
+        guard let key = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["key"] as? String else {
+            throw DBError(description: "Jira created the issue but returned no key")
+        }
+        return key
+    }
+
+    /// Moves the issue to the first status named `status` (case-insensitive) it can reach; returns false when no
+    /// transition leads there (e.g. it is already in that status).
+    @discardableResult
+    public static func transition(_ cfg: JiraConfig, key: String, to status: String) throws -> Bool {
+        let data = try request(cfg, "GET", "/rest/api/3/issue/\(key)/transitions")
+        let list = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["transitions"] as? [[String: Any]] ?? []
+        let want = status.lowercased()
+        guard let t = list.first(where: { (($0["to"] as? [String: Any])?["name"] as? String)?.lowercased() == want })
+                ?? list.first(where: { ($0["name"] as? String)?.lowercased() == want }),
+              let id = t["id"] as? String else { return false }
+        _ = try request(cfg, "POST", "/rest/api/3/issue/\(key)/transitions", body: ["transition": ["id": id]])
+        return true
+    }
+
+    /// A native "Relates" link between two issues (related tickets never go in the description body).
+    public static func link(_ cfg: JiraConfig, _ key: String, relatesTo other: String) throws {
+        _ = try request(cfg, "POST", "/rest/api/3/issueLink", body: [
+            "type": ["name": "Relates"], "inwardIssue": ["key": key], "outwardIssue": ["key": other],
+        ])
+    }
+
+    /// Light Markdown to ADF: `#` headings, `-`/`*` bullets, `1.` numbered lists, `|` tables (first row = header),
+    /// ``` code blocks, paragraphs, and inline **bold** / `code`. Enough for the org ticket templates.
+    public static func markdownToADF(_ md: String) -> [String: Any] {
+        func inline(_ text: String) -> [[String: Any]] {
+            var out: [[String: Any]] = []
+            let rx = try! NSRegularExpression(pattern: #"\*\*(.+?)\*\*|`([^`]+)`"#)
+            let ns = text as NSString
+            var pos = 0
+            for m in rx.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                if m.range.location > pos { out.append(["type": "text", "text": ns.substring(with: NSRange(location: pos, length: m.range.location - pos))]) }
+                if m.range(at: 1).location != NSNotFound {
+                    out.append(["type": "text", "text": ns.substring(with: m.range(at: 1)), "marks": [["type": "strong"]]])
+                } else {
+                    out.append(["type": "text", "text": ns.substring(with: m.range(at: 2)), "marks": [["type": "code"]]])
+                }
+                pos = m.range.location + m.range.length
+            }
+            if pos < ns.length { out.append(["type": "text", "text": ns.substring(from: pos)]) }
+            return out
+        }
+        func para(_ t: String) -> [String: Any] { ["type": "paragraph", "content": inline(t)] }
+
+        var blocks: [[String: Any]] = []
+        var paraLines: [String] = []
+        var list: (type: String, items: [[String: Any]])?
+        var code: [String]?
+        var table: [[String]] = []
+        func flushTable() {
+            guard !table.isEmpty else { return }
+            let rows = table.enumerated().map { i, cells -> [String: Any] in
+                ["type": "tableRow", "content": cells.map { ["type": i == 0 ? "tableHeader" : "tableCell", "content": [para($0)]] }]
+            }
+            blocks.append(["type": "table", "content": rows]); table = []
+        }
+        func flushPara() { if !paraLines.isEmpty { blocks.append(para(paraLines.joined(separator: " "))); paraLines = [] } }
+        func flushList() { if let l = list { blocks.append(["type": l.type, "content": l.items]); list = nil } }
+
+        for raw in md.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if code != nil {
+                if line.hasPrefix("```") { blocks.append(["type": "codeBlock", "content": [["type": "text", "text": code!.joined(separator: "\n")]]]); code = nil }
+                else { code!.append(raw) }
+                continue
+            }
+            if line.hasPrefix("|") {
+                flushPara(); flushList()
+                var cells = line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+                cells.removeFirst(); if cells.last == "" { cells.removeLast() }
+                if cells.allSatisfy({ $0.range(of: #"^:?-+:?$"#, options: .regularExpression) != nil }) { continue }
+                if let w = table.first?.count { cells = Array((cells + Array(repeating: "", count: max(0, w - cells.count))).prefix(w)) }
+                table.append(cells); continue
+            }
+            flushTable()
+            if line.hasPrefix("```") { flushPara(); flushList(); code = []; continue }
+            if line.isEmpty { flushPara(); flushList(); continue }
+            if let h = line.range(of: #"^#{1,6} "#, options: .regularExpression) {
+                flushPara(); flushList()
+                let level = line[h].filter { $0 == "#" }.count
+                blocks.append(["type": "heading", "attrs": ["level": level], "content": inline(String(line[h.upperBound...]))])
+                continue
+            }
+            var itemType: String?, text = ""
+            if let b = line.range(of: #"^[-*] "#, options: .regularExpression) { itemType = "bulletList"; text = String(line[b.upperBound...]) }
+            else if let n = line.range(of: #"^\d+[.)] "#, options: .regularExpression) { itemType = "orderedList"; text = String(line[n.upperBound...]) }
+            if let itemType {
+                flushPara()
+                if list?.type != itemType { flushList(); list = (itemType, []) }
+                list!.items.append(["type": "listItem", "content": [para(text)]])
+                continue
+            }
+            flushList(); paraLines.append(line)
+        }
+        if let code { blocks.append(["type": "codeBlock", "content": [["type": "text", "text": code.joined(separator: "\n")]]]) }
+        flushTable(); flushPara(); flushList()
+        return ["type": "doc", "version": 1, "content": blocks.isEmpty ? [para(" ")] : blocks]
     }
 }
